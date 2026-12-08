@@ -70,12 +70,26 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun aiTaskAndModelConfig_excludesDubbingAndIncludesTranscribeModels() {
+    fun aiTaskAndModelConfig_includesFlashLiteAndTranscribeModels() {
         val tasks = com.example.data.model.AiTaskType.entries
         assertEquals(2, tasks.size)
         val defaults = com.example.data.model.ModelPriorityConfig()
         assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe"))
         assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe-live"))
+        assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-flash-lite"))
+        assertEquals("gemini-3.5-flash-lite", defaults.subtitleTranslateModels.first())
+    }
+
+    @Test
+    fun directTranslateWindow_splitsStartup15sAndBatch60sCleanly() {
+        val startupSlices = com.example.ui.player.PlayerViewModel.buildWindowSubChunks(0L, 15_000L)
+        assertEquals(listOf(0L..15_000L), startupSlices)
+
+        val minuteSlices = com.example.ui.player.PlayerViewModel.buildWindowSubChunks(15_000L, 60_000L)
+        assertEquals(
+            listOf(15_000L..35_000L, 35_000L..55_000L, 55_000L..75_000L),
+            minuteSlices
+        )
     }
 
     @Test

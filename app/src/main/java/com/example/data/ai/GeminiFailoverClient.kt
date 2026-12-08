@@ -53,7 +53,7 @@ class GeminiFailoverClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private var lastWorkingKeyIndex = 0
 
-    suspend fun testApiKey(apiKey: String, model: String = "gemini-3.5-flash"): Result<String> =
+    suspend fun testApiKey(apiKey: String, model: String = "gemini-3.5-flash-lite"): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val payload = JSONObject().apply {
@@ -102,9 +102,17 @@ class GeminiFailoverClient(
             """.trimIndent()
         }
 
-        var cachedRestPayload: AudioPayload? = null
-        suspend fun buildRestPayloadForModel(model: String): JSONObject {
-            val restAudio = cachedRestPayload ?: compressedRestAudioProvider().also { cachedRestPayload = it }
+        var cachedCompressedPayload: AudioPayload? = null
+        var cachedWavPayload: AudioPayload? = null
+        suspend fun buildRestPayloadForModel(model: String, forceWav: Boolean): JSONObject {
+            val restAudio = if (forceWav) {
+                cachedWavPayload ?: AudioPayload(
+                    mimeType = "audio/wav",
+                    bytes = AudioChunkExtractor.wrapPcmAsWav(pcm16kBytes, 16_000, 1, 16)
+                ).also { cachedWavPayload = it }
+            } else {
+                cachedCompressedPayload ?: compressedRestAudioProvider().also { cachedCompressedPayload = it }
+            }
             val base64Rest = Base64.encodeToString(restAudio.bytes, Base64.NO_WRAP)
 
             return if (isDedicatedTranscribeModel(model)) {
@@ -146,7 +154,6 @@ class GeminiFailoverClient(
                     put("generationConfig", JSONObject().apply {
                         put("temperature", if (directTranslateLanguage.isNullOrBlank()) 0.1 else 0.3)
                         put("responseMimeType", "application/json")
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     })
                 }
             }
@@ -156,7 +163,7 @@ class GeminiFailoverClient(
             taskType = AiTaskType.TRANSCRIBE,
             settings = settings,
             pcm16kBytes = pcm16kBytes,
-            restPayloadBuilder = { model -> buildRestPayloadForModel(model) },
+            restPayloadBuilder = { model, forceWav -> buildRestPayloadForModel(model, forceWav) },
             liveSystemInstruction = if (!directTranslateLanguage.isNullOrBlank()) {
                 "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage. Output only the translated dialogue."
             } else {
@@ -253,6 +260,44 @@ class GeminiFailoverClient(
         Result.success(TranslateSubtitlesResult(cues = workingCues, meta = lastMeta))
     }
 
+    suspend fun translateCueBatch(
+        cues: List<SubtitleCue>,
+        targetLanguage: String,
+        settings: AppSettings
+    ): Result<TranslateSubtitlesResult> = withContext(Dispatchers.IO) {
+        if (cues.isEmpty()) {
+            return@withContext Result.success(
+                TranslateSubtitlesResult(
+                    cues = emptyList(),
+                    meta = AiExecutionMeta(
+                        modelUsed = settings.modelPriorities.subtitleTranslateModels.firstOrNull().orEmpty(),
+                        keyLabelUsed = ""
+                    )
+                )
+            )
+        }
+
+        val working = mutableListOf<SubtitleCue>()
+        var lastMeta = AiExecutionMeta(
+            modelUsed = settings.modelPriorities.subtitleTranslateModels.firstOrNull().orEmpty(),
+            keyLabelUsed = ""
+        )
+
+        for (chunk in cues.chunked(80)) {
+            val res = translateSingleBatchCues(chunk, targetLanguage, settings)
+            if (res.isFailure) {
+                return@withContext Result.failure(
+                    res.exceptionOrNull() ?: IllegalStateException("Translation failed")
+                )
+            }
+            val (translatedChunk, meta) = res.getOrThrow()
+            working.addAll(translatedChunk)
+            lastMeta = meta
+        }
+
+        Result.success(TranslateSubtitlesResult(cues = working, meta = lastMeta))
+    }
+
     private fun translateSingleBatchCues(
         cues: List<SubtitleCue>,
         targetLanguage: String,
@@ -285,7 +330,6 @@ class GeminiFailoverClient(
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.35)
                 put("responseMimeType", "application/json")
-                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             })
         }
 
@@ -315,7 +359,7 @@ class GeminiFailoverClient(
         taskType: AiTaskType,
         settings: AppSettings,
         pcm16kBytes: ByteArray,
-        restPayloadBuilder: suspend (model: String) -> JSONObject,
+        restPayloadBuilder: suspend (model: String, forceWav: Boolean) -> JSONObject,
         liveSystemInstruction: String,
         liveUserPrompt: String,
         liveResponseModality: String,
@@ -405,12 +449,24 @@ class GeminiFailoverClient(
         model: String,
         preferredTransport: ModelTransport,
         pcm16kBytes: ByteArray,
-        restPayloadBuilder: suspend (model: String) -> JSONObject,
+        restPayloadBuilder: suspend (model: String, forceWav: Boolean) -> JSONObject,
         liveSystemInstruction: String,
         liveUserPrompt: String,
         liveResponseModality: String,
         liveTemperature: Double
     ): TransportOutcome {
+        suspend fun executeRestWithWavFallback(): JSONObject {
+            return try {
+                executeRestRequestSmart(apiKey, model, restPayloadBuilder(model, false))
+            } catch (ex: ApiCallException) {
+                if (ex.httpCode == 400) {
+                    executeRestRequestSmart(apiKey, model, restPayloadBuilder(model, true))
+                } else {
+                    throw ex
+                }
+            }
+        }
+
         return when (preferredTransport) {
             ModelTransport.LIVE_WEBSOCKET -> {
                 try {
@@ -434,7 +490,7 @@ class GeminiFailoverClient(
                         )
                     if (shouldFallbackToRest) {
                         modelTransportCache[model] = ModelTransport.REST_GENERATE
-                        TransportOutcome.Rest(executeRestRequestSmart(apiKey, model, restPayloadBuilder(model)))
+                        TransportOutcome.Rest(executeRestWithWavFallback())
                     } else {
                         throw ex
                     }
@@ -442,7 +498,7 @@ class GeminiFailoverClient(
             }
             ModelTransport.REST_GENERATE -> {
                 try {
-                    val json = executeRestRequestSmart(apiKey, model, restPayloadBuilder(model))
+                    val json = executeRestWithWavFallback()
                     modelTransportCache[model] = ModelTransport.REST_GENERATE
                     TransportOutcome.Rest(json)
                 } catch (ex: ApiCallException) {
@@ -529,7 +585,9 @@ class GeminiFailoverClient(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .filterNot { isDedicatedTranscribeModel(it) || "live" in it.lowercase() || "native-audio" in it.lowercase() }
-        val models = configuredModels.ifEmpty { listOf("gemini-3.5-flash", "gemini-2.5-flash") }
+        val models = configuredModels.ifEmpty {
+            listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
+        }
 
         val errors = mutableListOf<String>()
 
@@ -580,31 +638,48 @@ class GeminiFailoverClient(
     }
 
     private fun executeRestRequestSmart(apiKey: String, model: String, payload: JSONObject): JSONObject {
-        var effectivePayload = payload
+        var effectivePayload = adaptPayloadForModel(payload, model)
         if (model in noThinkingSupportModels) {
             effectivePayload = stripGenConfigField(effectivePayload, "thinkingConfig")
         }
         if (model in noAudioTranscribeConfigModels) {
             effectivePayload = stripGenConfigField(effectivePayload, "audioTranscriptionConfig")
         }
-        return try {
-            executeRestRequest(apiKey, model, effectivePayload)
-        } catch (ex: ApiCallException) {
-            val lower = ex.message.orEmpty().lowercase()
-            when {
-                ex.httpCode == 400 && ("thinking" in lower || "unknown name" in lower) &&
-                    effectivePayload.optJSONObject("generationConfig")?.has("thinkingConfig") == true -> {
-                    noThinkingSupportModels.add(model)
-                    executeRestRequest(apiKey, model, stripGenConfigField(effectivePayload, "thinkingConfig"))
+
+        var lastException: ApiCallException? = null
+        for (attempt in 0 until 4) {
+            try {
+                return executeRestRequest(apiKey, model, effectivePayload)
+            } catch (ex: ApiCallException) {
+                lastException = ex
+                val lower = ex.message.orEmpty().lowercase()
+                if (ex.httpCode != 400) throw ex
+                if ("bidigeneratecontent" in lower || "websocket" in lower || "gemini live api" in lower) {
+                    throw ex
                 }
-                ex.httpCode == 400 && ("audiotranscriptionconfig" in lower || "unknown name" in lower) &&
-                    effectivePayload.optJSONObject("generationConfig")?.has("audioTranscriptionConfig") == true -> {
-                    noAudioTranscribeConfigModels.add(model)
-                    executeRestRequest(apiKey, model, stripGenConfigField(effectivePayload, "audioTranscriptionConfig"))
+
+                val genCfg = effectivePayload.optJSONObject("generationConfig")
+                val isInvalidArgHint = "invalid" in lower || "argument" in lower || "unknown" in lower
+                when {
+                    genCfg?.has("thinkingConfig") == true &&
+                        ("thinking" in lower || "budget" in lower || "level" in lower || isInvalidArgHint) -> {
+                        noThinkingSupportModels.add(model)
+                        effectivePayload = stripGenConfigField(effectivePayload, "thinkingConfig")
+                    }
+                    genCfg?.has("audioTranscriptionConfig") == true &&
+                        ("audiotranscriptionconfig" in lower || isInvalidArgHint) -> {
+                        noAudioTranscribeConfigModels.add(model)
+                        effectivePayload = stripGenConfigField(effectivePayload, "audioTranscriptionConfig")
+                    }
+                    genCfg?.has("responseMimeType") == true &&
+                        ("responsemimetype" in lower || "response_mime_type" in lower || "json" in lower || isInvalidArgHint) -> {
+                        effectivePayload = stripGenConfigField(effectivePayload, "responseMimeType")
+                    }
+                    else -> throw ex
                 }
-                else -> throw ex
             }
         }
+        throw (lastException ?: ApiCallException(400, "Request contains an invalid argument."))
     }
 
     private fun stripGenConfigField(payload: JSONObject, field: String): JSONObject {
@@ -663,6 +738,37 @@ class GeminiFailoverClient(
     private class ApiCallException(val httpCode: Int, message: String) : Exception(message)
 
     internal companion object {
+        fun adaptPayloadForModel(payload: JSONObject, model: String): JSONObject {
+            val copy = JSONObject(payload.toString())
+            val genCfg = copy.optJSONObject("generationConfig") ?: return copy
+            val lower = model.lowercase()
+
+            // Dedicated transcribe models do not accept thinkingConfig or responseMimeType
+            if ("transcribe" in lower) {
+                genCfg.remove("thinkingConfig")
+                genCfg.remove("responseMimeType")
+                if (genCfg.length() == 0) copy.remove("generationConfig")
+                return copy
+            }
+
+            // Gemini 3.x models deprecate thinkingBudget and require thinkingLevel (MINIMAL/LOW),
+            // whereas Gemini 2.5 non-pro models use thinkingBudget: 0.
+            when {
+                "gemini-3" in lower -> {
+                    val level = if ("pro" in lower) "LOW" else "MINIMAL"
+                    genCfg.put("thinkingConfig", JSONObject().put("thinkingLevel", level))
+                }
+                "gemini-2.5" in lower && "pro" !in lower -> {
+                    genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                }
+                else -> {
+                    genCfg.remove("thinkingConfig")
+                }
+            }
+            if (genCfg.length() == 0) copy.remove("generationConfig")
+            return copy
+        }
+
         fun parseTimedCues(
             rawText: String,
             chunkStartMs: Long,

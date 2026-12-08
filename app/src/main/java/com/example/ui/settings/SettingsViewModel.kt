@@ -109,7 +109,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _testingKeyId.value = entry.id
             _testResultMessage.value = null
             val strings = stringsFor(settings.value.uiLanguage)
-            val model = settings.value.modelPriorities.subtitleTranslateModels.firstOrNull() ?: "gemini-3.5-flash"
+            val model = settings.value.modelPriorities.subtitleTranslateModels
+                .firstOrNull { !it.contains("live", ignoreCase = true) && !it.contains("transcribe", ignoreCase = true) }
+                ?: "gemini-3.5-flash-lite"
             val result = geminiTestClient.testApiKey(entry.key, model)
             val updated = settings.value.apiKeys.map {
                 if (it.id == entry.id) {
