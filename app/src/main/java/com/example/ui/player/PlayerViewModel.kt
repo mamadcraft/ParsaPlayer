@@ -1,0 +1,988 @@
+package com.example.ui.player
+
+import android.app.Application
+import android.content.Context
+import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.annotation.OptIn
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import com.example.data.ai.AiExecutionMeta
+import com.example.data.ai.AudioChunkExtractor
+import com.example.data.ai.GeminiFailoverClient
+import com.example.data.ai.LiveDubbingEngine
+import com.example.data.local.ParsaDatabase
+import com.example.data.local.RecentVideoRepository
+import com.example.data.local.SettingsRepository
+import com.example.data.model.AppSettings
+import com.example.data.model.AspectRatioMode
+import com.example.data.model.EmbeddedTrackOption
+import com.example.data.model.SubtitleCue
+import com.example.data.model.SubtitleSourceType
+import com.example.data.subtitle.SubtitleParser
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.stringsFor
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+data class TimedEmbeddedCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
+data class PlayerUiState(
+    val videoUri: String = "",
+    val videoTitle: String = "",
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val currentPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val resumedFromMs: Long? = null,
+    val playbackSpeed: Float = 1.0f,
+    val isLongPress2x: Boolean = false,
+    val volumePercent: Int = 100,
+    val isMuted: Boolean = false,
+    val brightnessPercent: Int = 60,
+    val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
+    val isLocked: Boolean = false,
+    val isControlsVisible: Boolean = true,
+    val playerError: String? = null,
+    val audioTracks: List<EmbeddedTrackOption> = emptyList(),
+    val embeddedSubtitleTracks: List<EmbeddedTrackOption> = emptyList(),
+    val subtitleSource: SubtitleSourceType = SubtitleSourceType.OFF,
+    val externalSubTitleName: String? = null,
+    val externalCues: List<SubtitleCue> = emptyList(),
+    val aiTranscribedCues: List<SubtitleCue> = emptyList(),
+    val aiTranslatedCues: List<SubtitleCue> = emptyList(),
+    val dubbedCues: List<SubtitleCue> = emptyList(),
+    val activeSubtitleText: String = "",
+    val subtitleOffsetMs: Long = 0L,
+    val tapSyncSawMs: Long? = null,
+    val tapSyncHeardMs: Long? = null,
+    val tapSyncMessage: String? = null,
+    val isAiTranscribeActive: Boolean = false,
+    val isAiLiveDubActive: Boolean = false,
+    val isAiPausedForLoading: Boolean = false,
+    val aiLoadingStatus: String? = null,
+    val aiLastMeta: AiExecutionMeta? = null,
+    val aiErrorMessage: String? = null,
+    val isTranslatingSubtitles: Boolean = false
+)
+
+@OptIn(UnstableApi::class)
+class PlayerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val settingsRepo = SettingsRepository(appContext)
+    private val videoRepo = RecentVideoRepository(ParsaDatabase.getInstance(appContext).recentVideoDao())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _uiState = MutableStateFlow(PlayerUiState())
+    val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private val currentStrings: AppStrings
+        get() = stringsFor(_settings.value.uiLanguage)
+
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var isDuckedByDubbing = false
+    private val embeddedCueHistory = mutableListOf<TimedEmbeddedCue>()
+    private var currentLiveEmbeddedText = ""
+
+    private val transcribedChunkStarts = mutableSetOf<Long>()
+    private val transcribingInFlight = mutableSetOf<Long>()
+    private val dubbedChunkStarts = mutableSetOf<Long>()
+    private val dubbingInFlight = mutableSetOf<Long>()
+    private val dubbedAudioBytesMap = mutableMapOf<Long, ByteArray>()
+    private var aiWorkerJob: Job? = null
+    private var progressSaverJob: Job? = null
+
+    private val geminiClient = GeminiFailoverClient { keyId, status, err ->
+        viewModelScope.launch {
+            val currentKeys = _settings.value.apiKeys
+            val updated = currentKeys.map { entry ->
+                if (entry.id == keyId) entry.copy(lastStatus = status, lastError = err) else entry
+            }
+            settingsRepo.saveApiKeys(updated)
+        }
+    }
+
+    private val dubbingEngine = LiveDubbingEngine(appContext) { shouldDuck ->
+        isDuckedByDubbing = shouldDuck
+        applyEffectiveVolume()
+    }
+
+    private val trackSelector = DefaultTrackSelector(appContext)
+
+    val exoPlayer: ExoPlayer = run {
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
+
+        ExoPlayer.Builder(appContext, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(appContext, extractorsFactory)
+            )
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
+
+    init {
+        viewModelScope.launch {
+            settingsRepo.settingsFlow.collect { loaded ->
+                _settings.value = loaded
+                dubbingEngine.setTargetLanguage(loaded.defaultTargetLanguage)
+            }
+        }
+
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        _uiState.update { it.copy(volumePercent = ((curVol.toFloat() / maxVol) * 100f).roundToInt().coerceIn(0, 100)) }
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _uiState.update { it.copy(isPlaying = isPlaying) }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                _uiState.update {
+                    it.copy(
+                        isBuffering = playbackState == Player.STATE_BUFFERING,
+                        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    )
+                }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                attachLoudnessEnhancer(audioSessionId)
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                parseTracks(tracks)
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                val joined = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                currentLiveEmbeddedText = joined
+                if (joined.isNotEmpty()) {
+                    val pos = exoPlayer.currentPosition
+                    embeddedCueHistory.add(TimedEmbeddedCue(pos, pos + 4500L, joined))
+                    if (embeddedCueHistory.size > 300) {
+                        embeddedCueHistory.removeAt(0)
+                    }
+                }
+                refreshActiveSubtitle()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                _uiState.update {
+                    it.copy(
+                        playerError = "${currentStrings.playbackErrorPrefix}: ${error.localizedMessage ?: error.errorCodeName}"
+                    )
+                }
+            }
+        })
+
+        attachLoudnessEnhancer(exoPlayer.audioSessionId)
+        startTickerLoop()
+    }
+
+    private fun attachLoudnessEnhancer(audioSessionId: Int) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
+        runCatching {
+            loudnessEnhancer?.release()
+            loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
+                val boostPercent = (_uiState.value.volumePercent - 100).coerceIn(0, 100)
+                setTargetGain(boostPercent * 18)
+                enabled = boostPercent > 0
+            }
+        }
+    }
+
+    fun loadVideo(uriString: String) {
+        if (uriString.isBlank()) return
+        if (_uiState.value.videoUri == uriString && exoPlayer.mediaItemCount > 0) return
+
+        val uri = Uri.parse(uriString)
+        val title = resolveDisplayName(uri) ?: uri.lastPathSegment ?: "Video"
+
+        stopAiModes()
+        embeddedCueHistory.clear()
+        transcribedChunkStarts.clear()
+        transcribingInFlight.clear()
+        dubbedChunkStarts.clear()
+        dubbingInFlight.clear()
+        dubbedAudioBytesMap.clear()
+
+        _uiState.update {
+            PlayerUiState(
+                videoUri = uriString,
+                videoTitle = title,
+                volumePercent = it.volumePercent,
+                brightnessPercent = it.brightnessPercent,
+                aspectRatioMode = it.aspectRatioMode
+            )
+        }
+
+        viewModelScope.launch {
+            val existingBeforeOpen = videoRepo.getVideo(uriString)
+            videoRepo.recordOpenedVideo(uriString, title)
+            val saved = existingBeforeOpen ?: videoRepo.getVideo(uriString)
+
+            val cachedTranscript = videoRepo.decodeCues(saved?.aiTranscriptJson)
+            val cachedTranslation = videoRepo.decodeCues(saved?.aiTranslatedJson)
+
+            // Mark cached chunks so we don't re-transcribe already saved segments unless user clears cache
+            val chunkMs = (_settings.value.aiChunkDurationSec * 1000L).coerceAtLeast(10_000L)
+            cachedTranscript.forEach { cue ->
+                transcribedChunkStarts.add((cue.startMs / chunkMs) * chunkMs)
+            }
+
+            val shouldResume = saved != null &&
+                saved.lastPositionMs > 3000L &&
+                (saved.durationMs == 0L || saved.lastPositionMs < saved.durationMs - 5000L)
+
+            _uiState.update { state ->
+                state.copy(
+                    aiTranscribedCues = cachedTranscript,
+                    aiTranslatedCues = cachedTranslation,
+                    subtitleOffsetMs = saved?.subtitleOffsetMs ?: 0L,
+                    resumedFromMs = if (shouldResume) saved?.lastPositionMs else null,
+                    subtitleSource = when {
+                        cachedTranslation.isNotEmpty() -> SubtitleSourceType.AI_TRANSLATED
+                        cachedTranscript.isNotEmpty() -> SubtitleSourceType.AI_TRANSCRIBED
+                        else -> state.subtitleSource
+                    }
+                )
+            }
+
+            exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+            exoPlayer.prepare()
+            if (shouldResume && saved != null) {
+                exoPlayer.seekTo(saved.lastPositionMs)
+            }
+            exoPlayer.playWhenReady = true
+        }
+    }
+
+    fun dismissResumePopup() {
+        _uiState.update { it.copy(resumedFromMs = null) }
+    }
+
+    fun restartFromBeginning() {
+        exoPlayer.seekTo(0L)
+        exoPlayer.play()
+        _uiState.update { it.copy(currentPositionMs = 0L, resumedFromMs = null) }
+        refreshActiveSubtitle()
+    }
+
+    private fun startTickerLoop() {
+        viewModelScope.launch {
+            var ticks = 0
+            while (isActive) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                _uiState.update {
+                    it.copy(
+                        currentPositionMs = pos,
+                        durationMs = dur,
+                        bufferedPositionMs = buf
+                    )
+                }
+                refreshActiveSubtitle()
+
+                val state = _uiState.value
+                if (state.isAiLiveDubActive && !state.isAiPausedForLoading) {
+                    val dubChunkMs = 15_000L
+                    val chunkStart = (pos / dubChunkMs) * dubChunkMs
+                    val audioBytes = dubbedAudioBytesMap[chunkStart]
+                    if (audioBytes != null) {
+                        dubbingEngine.playGeminiAudioChunk(chunkStart, audioBytes)
+                    } else {
+                        val activeDubCue = findActiveCue(state.dubbedCues, pos, 0L)
+                        dubbingEngine.syncCueSpeech(activeDubCue, exoPlayer.isPlaying)
+                    }
+                }
+
+                ticks++
+                if (ticks % 8 == 0 && state.videoUri.isNotBlank() && dur > 0L) {
+                    progressSaverJob?.cancel()
+                    progressSaverJob = viewModelScope.launch {
+                        videoRepo.updateProgress(state.videoUri, pos, dur)
+                    }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    private fun parseTracks(tracks: Tracks) {
+        val audios = mutableListOf<EmbeddedTrackOption>()
+        val subs = mutableListOf<EmbeddedTrackOption>()
+
+        tracks.groups.forEachIndexed { groupIdx, group ->
+            when (group.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val label = listOfNotNull(
+                            fmt.label,
+                            fmt.language?.uppercase()
+                        ).joinToString(" • ").ifBlank { "Audio ${audios.size + 1}" }
+                        audios.add(
+                            EmbeddedTrackOption(
+                                groupIndex = groupIdx,
+                                trackIndex = i,
+                                label = label,
+                                language = fmt.language,
+                                isSelected = group.isTrackSelected(i)
+                            )
+                        )
+                    }
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val label = listOfNotNull(
+                            fmt.label,
+                            fmt.language?.uppercase()
+                        ).joinToString(" • ").ifBlank { "Track ${subs.size + 1}" }
+                        subs.add(
+                            EmbeddedTrackOption(
+                                groupIndex = groupIdx,
+                                trackIndex = i,
+                                label = label,
+                                language = fmt.language,
+                                isSelected = group.isTrackSelected(i)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        _uiState.update { state ->
+            val selectedEmbedded = subs.any { it.isSelected }
+            val nextSource = if (state.subtitleSource == SubtitleSourceType.OFF && selectedEmbedded && state.externalCues.isEmpty() && state.aiTranscribedCues.isEmpty()) {
+                SubtitleSourceType.EMBEDDED
+            } else {
+                state.subtitleSource
+            }
+            state.copy(
+                audioTracks = audios,
+                embeddedSubtitleTracks = subs,
+                subtitleSource = nextSource
+            )
+        }
+    }
+
+    fun selectAudioTrack(option: EmbeddedTrackOption) {
+        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex) ?: return
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(
+                androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
+            )
+            .build()
+    }
+
+    fun selectEmbeddedSubtitleTrack(option: EmbeddedTrackOption) {
+        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex) ?: return
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(
+                androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex)
+            )
+            .build()
+        _uiState.update { it.copy(subtitleSource = SubtitleSourceType.EMBEDDED) }
+    }
+
+    fun setSubtitleSource(source: SubtitleSourceType) {
+        if (source == SubtitleSourceType.OFF) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        } else if (source == SubtitleSourceType.EMBEDDED) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+        }
+        _uiState.update { it.copy(subtitleSource = source) }
+        refreshActiveSubtitle()
+    }
+
+    fun loadExternalSubtitle(uri: Uri) {
+        viewModelScope.launch {
+            val fileName = resolveDisplayName(uri)
+            val cues = SubtitleParser.parseFromUri(appContext, uri, fileName)
+            if (cues.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        externalCues = cues,
+                        externalSubTitleName = fileName ?: currentStrings.externalSub,
+                        subtitleSource = SubtitleSourceType.EXTERNAL
+                    )
+                }
+                refreshActiveSubtitle()
+            } else {
+                _uiState.update {
+                    it.copy(aiErrorMessage = currentStrings.unsupportedSubtitleFile)
+                }
+            }
+        }
+    }
+
+    fun clearAiSubtitleCache(restartTranscribe: Boolean = false) {
+        val uri = _uiState.value.videoUri
+        stopAiModes()
+        transcribedChunkStarts.clear()
+        transcribingInFlight.clear()
+        _uiState.update { state ->
+            val fallbackSource = if (state.subtitleSource == SubtitleSourceType.AI_TRANSCRIBED ||
+                state.subtitleSource == SubtitleSourceType.AI_TRANSLATED
+            ) {
+                SubtitleSourceType.OFF
+            } else {
+                state.subtitleSource
+            }
+            state.copy(
+                aiTranscribedCues = emptyList(),
+                aiTranslatedCues = emptyList(),
+                subtitleSource = fallbackSource,
+                activeSubtitleText = ""
+            )
+        }
+        if (uri.isNotBlank()) {
+            viewModelScope.launch { videoRepo.clearAiCache(uri) }
+        }
+        if (restartTranscribe) {
+            toggleAiTranscribe()
+        }
+    }
+
+    fun togglePlayPause() {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        } else {
+            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                exoPlayer.seekTo(0)
+            }
+            exoPlayer.play()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val clamped = positionMs.coerceIn(0L, _uiState.value.durationMs.coerceAtLeast(0L))
+        exoPlayer.seekTo(clamped)
+        _uiState.update { it.copy(currentPositionMs = clamped) }
+        refreshActiveSubtitle()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        seekTo(exoPlayer.currentPosition + deltaMs)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 3.0f)
+        _uiState.update { it.copy(playbackSpeed = clamped) }
+        if (!_uiState.value.isLongPress2x) {
+            exoPlayer.setPlaybackSpeed(clamped)
+        }
+    }
+
+    fun setLongPress2x(active: Boolean) {
+        if (_uiState.value.isLocked) return
+        _uiState.update { it.copy(isLongPress2x = active) }
+        exoPlayer.setPlaybackSpeed(if (active) 2.0f else _uiState.value.playbackSpeed)
+    }
+
+    fun setVolumePercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 200)
+        _uiState.update { it.copy(volumePercent = clamped, isMuted = clamped == 0) }
+
+        val maxStream = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val systemRatio = (clamped.coerceAtMost(100) / 100f)
+        val targetStreamVol = (systemRatio * maxStream).roundToInt().coerceIn(0, maxStream)
+        runCatching {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStreamVol, 0)
+        }
+        applyEffectiveVolume()
+    }
+
+    fun toggleMute() {
+        val newMuted = !_uiState.value.isMuted
+        _uiState.update { it.copy(isMuted = newMuted) }
+        applyEffectiveVolume()
+    }
+
+    private fun applyEffectiveVolume() {
+        val state = _uiState.value
+        if (state.isMuted || state.volumePercent == 0) {
+            exoPlayer.volume = 0f
+            runCatching { loudnessEnhancer?.enabled = false }
+            return
+        }
+        val baseVol = if (isDuckedByDubbing) 0.14f else 1.0f
+        exoPlayer.volume = baseVol
+        val boost = (state.volumePercent - 100).coerceIn(0, 100)
+        runCatching {
+            loudnessEnhancer?.setTargetGain(boost * 18)
+            loudnessEnhancer?.enabled = boost > 0 && !isDuckedByDubbing
+        }
+    }
+
+    fun setBrightnessPercent(percent: Int) {
+        _uiState.update { it.copy(brightnessPercent = percent.coerceIn(1, 100)) }
+    }
+
+    fun cycleAspectRatio() {
+        _uiState.update { it.copy(aspectRatioMode = it.aspectRatioMode.next()) }
+    }
+
+    fun toggleLock() {
+        _uiState.update { it.copy(isLocked = !it.isLocked, isControlsVisible = it.isLocked) }
+    }
+
+    fun setControlsVisible(visible: Boolean) {
+        _uiState.update { it.copy(isControlsVisible = visible) }
+    }
+
+    fun toggleControlsVisible() {
+        _uiState.update { it.copy(isControlsVisible = !it.isControlsVisible) }
+    }
+
+    fun nudgeSubtitleOffset(deltaMs: Long) {
+        val updated = (_uiState.value.subtitleOffsetMs + deltaMs).coerceIn(-60_000L, 60_000L)
+        _uiState.update { it.copy(subtitleOffsetMs = updated) }
+        refreshActiveSubtitle()
+        val uri = _uiState.value.videoUri
+        if (uri.isNotBlank()) {
+            viewModelScope.launch { videoRepo.updateSubtitleOffset(uri, updated) }
+        }
+    }
+
+    fun resetSubtitleOffset() {
+        _uiState.update {
+            it.copy(
+                subtitleOffsetMs = 0L,
+                tapSyncSawMs = null,
+                tapSyncHeardMs = null,
+                tapSyncMessage = null
+            )
+        }
+        refreshActiveSubtitle()
+        val uri = _uiState.value.videoUri
+        if (uri.isNotBlank()) {
+            viewModelScope.launch { videoRepo.updateSubtitleOffset(uri, 0L) }
+        }
+    }
+
+    fun markTapSyncSawSubtitle() {
+        val nowPos = exoPlayer.currentPosition
+        val currentHeard = _uiState.value.tapSyncHeardMs
+        if (currentHeard != null) {
+            applyTapSyncDelta(currentHeard - nowPos)
+        } else {
+            _uiState.update {
+                it.copy(
+                    tapSyncSawMs = nowPos,
+                    tapSyncMessage = currentStrings.tapSyncSawWaiting
+                )
+            }
+        }
+    }
+
+    fun markTapSyncHeardSpeech() {
+        val nowPos = exoPlayer.currentPosition
+        val currentSaw = _uiState.value.tapSyncSawMs
+        if (currentSaw != null) {
+            applyTapSyncDelta(nowPos - currentSaw)
+        } else {
+            _uiState.update {
+                it.copy(
+                    tapSyncHeardMs = nowPos,
+                    tapSyncMessage = currentStrings.tapSyncHeardWaiting
+                )
+            }
+        }
+    }
+
+    private fun applyTapSyncDelta(deltaMs: Long) {
+        val snapped = ((deltaMs / 50.0).roundToLong() * 50L)
+        val newOffset = (_uiState.value.subtitleOffsetMs + snapped).coerceIn(-60_000L, 60_000L)
+        val deltaStr = "${if (snapped >= 0) "+" else ""}$snapped ms"
+        val totalStr = "${if (newOffset >= 0) "+" else ""}$newOffset ms"
+        _uiState.update {
+            it.copy(
+                subtitleOffsetMs = newOffset,
+                tapSyncSawMs = null,
+                tapSyncHeardMs = null,
+                tapSyncMessage = currentStrings.tapSyncDone(deltaStr, totalStr)
+            )
+        }
+        refreshActiveSubtitle()
+        val uri = _uiState.value.videoUri
+        if (uri.isNotBlank()) {
+            viewModelScope.launch { videoRepo.updateSubtitleOffset(uri, newOffset) }
+        }
+    }
+
+    private fun refreshActiveSubtitle() {
+        val state = _uiState.value
+        val pos = state.currentPositionMs
+        val offset = state.subtitleOffsetMs
+
+        val text = when (state.subtitleSource) {
+            SubtitleSourceType.OFF -> {
+                if (state.isAiLiveDubActive) {
+                    findActiveCue(state.dubbedCues, pos, 0L)?.text.orEmpty()
+                } else ""
+            }
+            SubtitleSourceType.EMBEDDED -> {
+                if (offset == 0L) {
+                    currentLiveEmbeddedText
+                } else {
+                    val targetPos = pos - offset
+                    embeddedCueHistory.lastOrNull { targetPos in it.startMs..it.endMs }?.text
+                        ?: currentLiveEmbeddedText
+                }
+            }
+            SubtitleSourceType.EXTERNAL -> findActiveCue(state.externalCues, pos, offset)?.text.orEmpty()
+            SubtitleSourceType.AI_TRANSCRIBED -> findActiveCue(state.aiTranscribedCues, pos, offset)?.text.orEmpty()
+            SubtitleSourceType.AI_TRANSLATED -> findActiveCue(state.aiTranslatedCues, pos, offset)?.text.orEmpty()
+        }
+
+        if (text != state.activeSubtitleText) {
+            _uiState.update { it.copy(activeSubtitleText = text) }
+        }
+    }
+
+    private fun findActiveCue(cues: List<SubtitleCue>, positionMs: Long, offsetMs: Long): SubtitleCue? {
+        val effectivePos = positionMs - offsetMs
+        return cues.lastOrNull { effectivePos in it.startMs..it.endMs }
+    }
+
+    fun toggleAiTranscribe() {
+        if (_uiState.value.isAiTranscribeActive) {
+            stopAiModes()
+            return
+        }
+        stopAiModes()
+        _uiState.update {
+            it.copy(
+                isAiTranscribeActive = true,
+                aiErrorMessage = null,
+                subtitleSource = SubtitleSourceType.AI_TRANSCRIBED
+            )
+        }
+        startAiChunkMonitor(isDubbing = false)
+    }
+
+    fun toggleAiLiveDub() {
+        if (_uiState.value.isAiLiveDubActive) {
+            stopAiModes()
+            return
+        }
+        stopAiModes()
+        // Always dub fresh per session without persisting dubbing audio/cues
+        dubbedChunkStarts.clear()
+        dubbingInFlight.clear()
+        dubbedAudioBytesMap.clear()
+        _uiState.update {
+            it.copy(
+                isAiLiveDubActive = true,
+                dubbedCues = emptyList(),
+                aiErrorMessage = null
+            )
+        }
+        startAiChunkMonitor(isDubbing = true)
+    }
+
+    fun stopAiModes() {
+        aiWorkerJob?.cancel()
+        aiWorkerJob = null
+        dubbingEngine.stopAll()
+        _uiState.update {
+            it.copy(
+                isAiTranscribeActive = false,
+                isAiLiveDubActive = false,
+                isAiPausedForLoading = false,
+                aiLoadingStatus = null
+            )
+        }
+    }
+
+    private fun startAiChunkMonitor(isDubbing: Boolean) {
+        aiWorkerJob?.cancel()
+        aiWorkerJob = viewModelScope.launch {
+            val chunkMs = if (isDubbing) 15_000L else (_settings.value.aiChunkDurationSec * 1000L)
+            while (isActive) {
+                val state = _uiState.value
+                val uriStr = state.videoUri
+                if (uriStr.isBlank()) break
+                val dur = state.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val currentChunkStart = (pos / chunkMs) * chunkMs
+                val completedSet = if (isDubbing) dubbedChunkStarts else transcribedChunkStarts
+                val inFlightSet = if (isDubbing) dubbingInFlight else transcribingInFlight
+
+                if (currentChunkStart !in completedSet) {
+                    exoPlayer.pause()
+                    val t1 = formatTime(currentChunkStart)
+                    val t2 = formatTime(currentChunkStart + chunkMs)
+                    _uiState.update {
+                        it.copy(
+                            isAiPausedForLoading = true,
+                            aiLoadingStatus = if (isDubbing) {
+                                currentStrings.loadingDub(t1, t2)
+                            } else {
+                                currentStrings.loadingTranscribe(t1, t2)
+                            },
+                            aiErrorMessage = null
+                        )
+                    }
+
+                    val success = processChunk(Uri.parse(uriStr), currentChunkStart, chunkMs, isDubbing)
+                    if (!success) {
+                        stopAiModes()
+                        break
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isAiPausedForLoading = false,
+                            aiLoadingStatus = null
+                        )
+                    }
+                    exoPlayer.play()
+                } else {
+                    val nextChunkStart = currentChunkStart + chunkMs
+                    val progressInChunk = pos - currentChunkStart
+                    if (nextChunkStart < dur &&
+                        progressInChunk >= (chunkMs * 0.40).toLong() &&
+                        nextChunkStart !in completedSet &&
+                        nextChunkStart !in inFlightSet
+                    ) {
+                        launch {
+                            processChunk(Uri.parse(uriStr), nextChunkStart, chunkMs, isDubbing)
+                        }
+                    }
+                }
+                delay(400L)
+            }
+        }
+    }
+
+    private suspend fun processChunk(
+        uri: Uri,
+        chunkStartMs: Long,
+        chunkDurationMs: Long,
+        isDubbing: Boolean
+    ): Boolean {
+        val completedSet = if (isDubbing) dubbedChunkStarts else transcribedChunkStarts
+        val inFlightSet = if (isDubbing) dubbingInFlight else transcribingInFlight
+        if (chunkStartMs in completedSet || chunkStartMs in inFlightSet) return true
+        inFlightSet.add(chunkStartMs)
+
+        try {
+            val wavRes = AudioChunkExtractor.extractWavChunk(appContext, uri, chunkStartMs, chunkDurationMs)
+            if (wavRes.isFailure) {
+                _uiState.update {
+                    it.copy(aiErrorMessage = wavRes.exceptionOrNull()?.localizedMessage ?: currentStrings.noAudioTrack)
+                }
+                return false
+            }
+            val wavBytes = wavRes.getOrThrow()
+            val curSettings = _settings.value
+
+            if (!isDubbing) {
+                val res = geminiClient.transcribeAudioChunk(wavBytes, chunkStartMs, chunkDurationMs, curSettings)
+                if (res.isFailure) {
+                    _uiState.update {
+                        it.copy(aiErrorMessage = res.exceptionOrNull()?.localizedMessage ?: currentStrings.noEnabledApiKey)
+                    }
+                    return false
+                }
+                val result = res.getOrThrow()
+                completedSet.add(chunkStartMs)
+                val merged = (_uiState.value.aiTranscribedCues + result.cues)
+                    .distinctBy { "${it.startMs}_${it.text}" }
+                    .sortedBy { it.startMs }
+                _uiState.update {
+                    it.copy(
+                        aiTranscribedCues = merged,
+                        aiLastMeta = result.meta,
+                        subtitleSource = SubtitleSourceType.AI_TRANSCRIBED
+                    )
+                }
+                videoRepo.saveAiTranscript(_uiState.value.videoUri, merged)
+                refreshActiveSubtitle()
+                return true
+            } else {
+                val res = geminiClient.liveTranslateAudioChunk(
+                    wavBytes,
+                    chunkStartMs,
+                    chunkDurationMs,
+                    curSettings.defaultTargetLanguage,
+                    curSettings
+                )
+                if (res.isFailure) {
+                    _uiState.update {
+                        it.copy(aiErrorMessage = res.exceptionOrNull()?.localizedMessage ?: currentStrings.noEnabledApiKey)
+                    }
+                    return false
+                }
+                val result = res.getOrThrow()
+                completedSet.add(chunkStartMs)
+                if (result.dubbedAudioWav != null) {
+                    dubbedAudioBytesMap[chunkStartMs] = result.dubbedAudioWav
+                }
+                val mergedDubCues = (_uiState.value.dubbedCues + result.cues)
+                    .distinctBy { "${it.startMs}_${it.text}" }
+                    .sortedBy { it.startMs }
+                _uiState.update {
+                    it.copy(
+                        dubbedCues = mergedDubCues,
+                        aiLastMeta = result.meta
+                    )
+                }
+                return true
+            }
+        } finally {
+            inFlightSet.remove(chunkStartMs)
+        }
+    }
+
+    fun translateTranscriptColloquial(targetLanguage: String = _settings.value.defaultTargetLanguage) {
+        if (_uiState.value.isAiLiveDubActive) {
+            stopAiModes()
+        }
+
+        val state = _uiState.value
+        val sourceCues = when {
+            state.aiTranscribedCues.isNotEmpty() -> state.aiTranscribedCues
+            state.externalCues.isNotEmpty() -> state.externalCues
+            state.dubbedCues.isNotEmpty() -> state.dubbedCues
+            else -> emptyList()
+        }
+
+        if (sourceCues.isEmpty()) {
+            _uiState.update {
+                it.copy(aiErrorMessage = currentStrings.noSubtitlesToTranslate)
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTranslatingSubtitles = true,
+                    aiErrorMessage = null
+                )
+            }
+            val res = geminiClient.translateSubtitlesColloquial(sourceCues, targetLanguage, _settings.value)
+            if (res.isSuccess) {
+                val result = res.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isTranslatingSubtitles = false,
+                        aiTranslatedCues = result.cues,
+                        aiLastMeta = result.meta,
+                        subtitleSource = SubtitleSourceType.AI_TRANSLATED
+                    )
+                }
+                videoRepo.saveAiTranslation(_uiState.value.videoUri, result.cues)
+                refreshActiveSubtitle()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isTranslatingSubtitles = false,
+                        aiErrorMessage = res.exceptionOrNull()?.localizedMessage ?: currentStrings.noEnabledApiKey
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAiError() {
+        _uiState.update { it.copy(aiErrorMessage = null, playerError = null) }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()
+    }
+
+    override fun onCleared() {
+        val state = _uiState.value
+        if (state.videoUri.isNotBlank() && state.durationMs > 0L) {
+            kotlinx.coroutines.runBlocking {
+                videoRepo.updateProgress(state.videoUri, exoPlayer.currentPosition, state.durationMs)
+            }
+        }
+        dubbingEngine.release()
+        runCatching { loudnessEnhancer?.release() }
+        exoPlayer.release()
+        super.onCleared()
+    }
+}
+
+fun formatTime(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0) {
+        String.format("%d:%02d:%02d", h, m, s)
+    } else {
+        String.format("%02d:%02d", m, s)
+    }
+}

@@ -1,0 +1,71 @@
+package com.example
+
+import com.example.data.subtitle.SubtitleParser
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.stringsFor
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.util.Locale
+
+class ExampleUnitTest {
+    @Test
+    fun parseSrt_extractsTimedCuesCorrectly() {
+        val srt = """
+            1
+            00:00:01,500 --> 00:00:04,250
+            سلام دنیا!
+
+            2
+            00:00:05,000 --> 00:00:08,000
+            <i>تست زیرنویس</i>
+        """.trimIndent()
+
+        val cues = SubtitleParser.parseSrt(srt)
+        assertEquals(2, cues.size)
+        assertEquals(1500L, cues[0].startMs)
+        assertEquals(4250L, cues[0].endMs)
+        assertEquals("سلام دنیا!", cues[0].text)
+        assertEquals("تست زیرنویس", cues[1].text)
+    }
+
+    @Test
+    fun parseVtt_extractsTimedCuesCorrectly() {
+        val vtt = """
+            WEBVTT
+
+            00:02.000 --> 00:05.500
+            Line one
+        """.trimIndent()
+
+        val cues = SubtitleParser.parseVtt(vtt)
+        assertEquals(1, cues.size)
+        assertEquals(2000L, cues[0].startMs)
+        assertEquals(5500L, cues[0].endMs)
+        assertEquals("Line one", cues[0].text)
+    }
+
+    @Test
+    fun languageResolution_fallsBackToEnglishForUnsupportedLocales() {
+        val prev = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("ja", "JP"))
+            assertEquals(AppLanguage.ENGLISH, AppLanguage.resolveEffective(AppLanguage.SYSTEM))
+
+            Locale.setDefault(Locale("fa", "IR"))
+            assertEquals(AppLanguage.PERSIAN, AppLanguage.resolveEffective(AppLanguage.SYSTEM))
+
+            Locale.setDefault(Locale("ar", "SA"))
+            assertEquals(AppLanguage.ARABIC, AppLanguage.resolveEffective(AppLanguage.SYSTEM))
+
+            Locale.setDefault(Locale("fr", "FR"))
+            assertEquals(AppLanguage.FRENCH, AppLanguage.resolveEffective(AppLanguage.SYSTEM))
+
+            Locale.setDefault(Locale("es", "ES"))
+            assertEquals(AppLanguage.SPANISH, AppLanguage.resolveEffective(AppLanguage.SYSTEM))
+
+            assertEquals("Settings", stringsFor(AppLanguage.ENGLISH).settingsTitle)
+        } finally {
+            Locale.setDefault(prev)
+        }
+    }
+}
