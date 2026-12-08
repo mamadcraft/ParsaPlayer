@@ -162,7 +162,16 @@ data class AppStrings(
     val noAudioTrack: String,
     val noAudioDataInRange: String,
     val noEnabledApiKey: String,
-    val noModelsConfigured: String
+    val noModelsConfigured: String,
+    // New PiP & Subtitle Margin & 1-Pass Translate strings
+    val subtitleBottomMargin: String,
+    val directTranslateToggle: String,
+    val pipButtonLabel: String,
+    val pipPermissionTitle: String,
+    val pipPermissionBody: String,
+    val pipPermissionGranted: String,
+    val pipPermissionNotGranted: String,
+    val grantOverlayPermission: String
 )
 
 fun stringsFor(lang: AppLanguage): AppStrings {
@@ -303,7 +312,15 @@ private val EnglishStrings = AppStrings(
     noAudioTrack = "No audio track found in video.",
     noAudioDataInRange = "No audio data in this segment.",
     noEnabledApiKey = "No active Gemini API key configured in Settings.",
-    noModelsConfigured = "No models configured for this task."
+    noModelsConfigured = "No models configured for this task.",
+    subtitleBottomMargin = "Bottom Margin",
+    directTranslateToggle = "Direct 1-pass translate",
+    pipButtonLabel = "Floating PiP",
+    pipPermissionTitle = "Floating PiP Overlay",
+    pipPermissionBody = "Allow 'Display over other apps' permission to keep a resizable video window floating anywhere.",
+    pipPermissionGranted = "Overlay permission granted",
+    pipPermissionNotGranted = "Overlay permission required",
+    grantOverlayPermission = "Grant Permission"
 )
 
 private val PersianStrings = AppStrings(
@@ -431,7 +448,15 @@ private val PersianStrings = AppStrings(
     noAudioTrack = "تراک صوتی یافت نشد.",
     noAudioDataInRange = "داده صوتی در این بازه یافت نشد.",
     noEnabledApiKey = "کلید API فعالی در تنظیمات ثبت نشده است.",
-    noModelsConfigured = "مدلی تعریف نشده است."
+    noModelsConfigured = "مدلی تعریف نشده است.",
+    subtitleBottomMargin = "فاصله از پایین",
+    directTranslateToggle = "ترجمه همزمان حین ساخت (سریع‌تر)",
+    pipButtonLabel = "پنجره شناور (PiP)",
+    pipPermissionTitle = "پنجره شناور (Floating PiP)",
+    pipPermissionBody = "برای نمایش پنجره شناور و قابل تغییر سایز روی سایر برنامه‌ها، مجوز نمایش روی برنامه‌ها را تایید کنید.",
+    pipPermissionGranted = "مجوز پنجره شناور فعال است",
+    pipPermissionNotGranted = "نیاز به تایید مجوز نمایش روی برنامه‌ها",
+    grantOverlayPermission = "تایید مجوز"
 )
 
 private val ArabicStrings = AppStrings(
@@ -559,7 +584,15 @@ private val ArabicStrings = AppStrings(
     noAudioTrack = "لا يوجد مسار صوتي.",
     noAudioDataInRange = "لا توجد بيانات صوتية.",
     noEnabledApiKey = "لا يوجد مفتاح API مفعل.",
-    noModelsConfigured = "لا توجد نماذج محددة."
+    noModelsConfigured = "لا توجد نماذج محددة.",
+    subtitleBottomMargin = "المسافة من الأسفل",
+    directTranslateToggle = "ترجمة فورية مباشرة (أسرع)",
+    pipButtonLabel = "نافذة عائمة",
+    pipPermissionTitle = "نافذة العرض العائمة (PiP)",
+    pipPermissionBody = "اسمح بإذن الظهور فوق التطبيقات الأخرى لعرض فيديو عائم قابل لتغيير الحجم.",
+    pipPermissionGranted = "إذن العرض العائم مفعل",
+    pipPermissionNotGranted = "يتطلب إذن الظهور فوق التطبيقات",
+    grantOverlayPermission = "منح الإذن"
 )
 
 private val FrenchStrings = AppStrings(
@@ -687,7 +720,15 @@ private val FrenchStrings = AppStrings(
     noAudioTrack = "Aucune piste audio.",
     noAudioDataInRange = "Aucune donnée audio.",
     noEnabledApiKey = "Aucune clé API active.",
-    noModelsConfigured = "Aucun modèle configuré."
+    noModelsConfigured = "Aucun modèle configuré.",
+    subtitleBottomMargin = "Marge inférieure",
+    directTranslateToggle = "Traduction directe (1 passe rapide)",
+    pipButtonLabel = "PiP Flottant",
+    pipPermissionTitle = "Fenêtre flottante (PiP)",
+    pipPermissionBody = "Autorisez la superposition pour afficher une fenêtre vidéo redimensionnable partout.",
+    pipPermissionGranted = "Permission accordée",
+    pipPermissionNotGranted = "Permission requise",
+    grantOverlayPermission = "Autoriser"
 )
 
 private val SpanishStrings = AppStrings(
@@ -815,5 +856,13 @@ private val SpanishStrings = AppStrings(
     noAudioTrack = "No hay pista de audio.",
     noAudioDataInRange = "Sin audio en este rango.",
     noEnabledApiKey = "No hay clave API activa.",
-    noModelsConfigured = "No hay modelos configurados."
+    noModelsConfigured = "No hay modelos configurados.",
+    subtitleBottomMargin = "Margen inferior",
+    directTranslateToggle = "Traducción directa (1 paso rápido)",
+    pipButtonLabel = "PiP Flotante",
+    pipPermissionTitle = "Ventana flotante (PiP)",
+    pipPermissionBody = "Permite mostrar sobre otras apps para usar la ventana flotante redimensionable.",
+    pipPermissionGranted = "Permiso concedido",
+    pipPermissionNotGranted = "Permiso requerido",
+    grantOverlayPermission = "Permitir"
 )

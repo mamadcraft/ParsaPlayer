@@ -35,6 +35,11 @@ class GeminiLiveWebSocketClient(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
+    private enum class LiveFramingMode {
+        MANUAL_ACTIVITY_V1BETA,
+        LEGACY_MEDIA_CHUNKS
+    }
+
     suspend fun generateFromAudioChunk(
         apiKey: String,
         model: String,
@@ -43,17 +48,85 @@ class GeminiLiveWebSocketClient(
         userPrompt: String,
         responseModality: String, // "AUDIO" or "TEXT"
         temperature: Double = 0.35,
-        timeoutMs: Long = 50_000L
+        timeoutMs: Long = 35_000L
     ): LiveWsResponse = withTimeout(timeoutMs) {
+        val pcmData = stripWavHeaderIfPresent(wavBytes)
+        val combinedInstruction = buildString {
+            if (systemInstruction.isNotBlank()) {
+                append(systemInstruction.trim())
+            }
+            if (userPrompt.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(userPrompt.trim())
+            }
+        }
+
+        // Native-audio Live models require AUDIO responseModality; if TEXT fails due to modality,
+        // automatically retry using AUDIO + outputAudioTranscription so captions still work.
+        var activeModality = responseModality
+        var framingMode = LiveFramingMode.MANUAL_ACTIVITY_V1BETA
+
+        var lastError: GeminiLiveException? = null
+        for (attempt in 0 until 3) {
+            try {
+                return@withTimeout executeSingleLiveTurn(
+                    apiKey = apiKey,
+                    model = model,
+                    pcmData = pcmData,
+                    instruction = combinedInstruction,
+                    responseModality = activeModality,
+                    temperature = temperature,
+                    framingMode = framingMode
+                )
+            } catch (ex: GeminiLiveException) {
+                lastError = ex
+                val msg = ex.message.orEmpty().lowercase()
+
+                // Auth / quota / missing model -> fail immediately without retrying framing
+                if (ex.httpCode == 401 || ex.httpCode == 403 || ex.httpCode == 404 || ex.httpCode == 429) {
+                    throw ex
+                }
+
+                // If model requires AUDIO output (native-audio Live models) when TEXT was requested
+                if (activeModality == "TEXT" &&
+                    ("audio" in msg || "modality" in msg || "voice" in msg || "cannot extract" in msg)
+                ) {
+                    activeModality = "AUDIO"
+                    continue
+                }
+
+                // Fallback from manual activity framing / speechConfig to legacy mediaChunks + audioStreamEnd
+                if (framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA &&
+                    (ex.httpCode == 400 || "unknown" in msg || "invalid" in msg || "realtimeinput" in msg || "speechconfig" in msg || "activity" in msg)
+                ) {
+                    framingMode = LiveFramingMode.LEGACY_MEDIA_CHUNKS
+                    continue
+                }
+
+                throw ex
+            }
+        }
+        throw (lastError ?: GeminiLiveException(500, "Live WebSocket turn failed"))
+    }
+
+    private suspend fun executeSingleLiveTurn(
+        apiKey: String,
+        model: String,
+        pcmData: ByteArray,
+        instruction: String,
+        responseModality: String,
+        temperature: Double,
+        framingMode: LiveFramingMode
+    ): LiveWsResponse {
         val cleanModel = if (model.startsWith("models/")) model else "models/$model"
         val wsUrl =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
 
-        val pcmData = stripWavHeaderIfPresent(wavBytes)
         val completion = CompletableDeferred<LiveWsResponse>()
         val audioOut = ByteArrayOutputStream()
         val textOut = StringBuilder()
-        val transcriptionOut = StringBuilder()
+        val outputTranscriptionOut = StringBuilder()
+        val inputTranscriptionOut = StringBuilder()
         var detectedPcmSampleRate = 24000
         var sentAudioTurn = false
 
@@ -65,14 +138,33 @@ class GeminiLiveWebSocketClient(
                         put(responseModality)
                     })
                     put("temperature", temperature)
+                    if (responseModality == "AUDIO" && framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA) {
+                        put("speechConfig", JSONObject().apply {
+                            put("voiceConfig", JSONObject().apply {
+                                put("prebuiltVoiceConfig", JSONObject().apply {
+                                    put("voiceName", "Aoede")
+                                })
+                            })
+                        })
+                    }
                 })
+                if (framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA) {
+                    // Disable server auto-VAD so multi-sentence audio clips are not chopped after first pause
+                    put("realtimeInputConfig", JSONObject().apply {
+                        put("automaticActivityDetection", JSONObject().apply {
+                            put("disabled", true)
+                        })
+                    })
+                }
                 if (responseModality == "AUDIO") {
                     put("outputAudioTranscription", JSONObject())
+                } else if (framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA) {
+                    put("inputAudioTranscription", JSONObject())
                 }
-                if (systemInstruction.isNotBlank()) {
+                if (instruction.isNotBlank()) {
                     put("systemInstruction", JSONObject().apply {
                         put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", systemInstruction))
+                            put(JSONObject().put("text", instruction))
                         })
                     })
                 }
@@ -98,7 +190,6 @@ class GeminiLiveWebSocketClient(
                 if (completion.isCompleted) return
                 val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
 
-                // Check server error payload
                 obj.optJSONObject("error")?.let { err ->
                     val code = err.optInt("code", 400)
                     val msg = err.optString("message", "Live WebSocket error")
@@ -107,28 +198,35 @@ class GeminiLiveWebSocketClient(
                     return
                 }
 
-                // Wait for setupComplete before streaming PCM + turnComplete
                 if (obj.has("setupComplete") && !sentAudioTurn) {
                     sentAudioTurn = true
-                    sendPcmAndPromptTurn(webSocket, pcmData, userPrompt)
+                    sendPcmTurn(webSocket, pcmData, framingMode)
+                    return
                 }
 
                 val serverContent = obj.optJSONObject("serverContent") ?: return
 
-                // Capture output audio transcription if model emits it
                 serverContent.optJSONObject("outputTranscription")
                     ?.optString("text")
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { transcriptionOut.append(it) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { outputTranscriptionOut.append(it) }
+
+                serverContent.optJSONObject("inputTranscription")
+                    ?.optString("text")
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { inputTranscriptionOut.append(it) }
 
                 val modelTurn = serverContent.optJSONObject("modelTurn")
                 val parts = modelTurn?.optJSONArray("parts")
                 if (parts != null) {
                     for (i in 0 until parts.length()) {
                         val part = parts.optJSONObject(i) ?: continue
+                        // Never concatenate internal model thoughts into JSON / subtitle text
+                        if (part.optBoolean("thought", false)) continue
+
                         val partText = part.optString("text")
-                        if (partText.isNotBlank()) {
-                            if (textOut.isNotEmpty()) textOut.append("\n")
+                        if (partText.isNotEmpty()) {
+                            // Append raw fragment directly without injecting \n (preserves streamed JSON)
                             textOut.append(partText)
                         }
 
@@ -149,8 +247,7 @@ class GeminiLiveWebSocketClient(
                     }
                 }
 
-                val isTurnComplete = serverContent.optBoolean("turnComplete", false) ||
-                    serverContent.optBoolean("generationComplete", false)
+                val isTurnComplete = serverContent.optBoolean("turnComplete", false)
                 if (isTurnComplete && !completion.isCompleted) {
                     val pcmBytes = audioOut.toByteArray()
                     val wavResult = if (pcmBytes.isNotEmpty()) {
@@ -158,8 +255,11 @@ class GeminiLiveWebSocketClient(
                     } else {
                         null
                     }
-                    val combinedText = textOut.toString().trim()
-                        .ifBlank { transcriptionOut.toString().trim() }
+                    val combinedText = resolveBestText(
+                        textOut.toString(),
+                        outputTranscriptionOut.toString(),
+                        inputTranscriptionOut.toString()
+                    )
                     completion.complete(LiveWsResponse(audioWavBytes = wavResult, text = combinedText))
                     webSocket.close(1000, "Turn complete")
                 }
@@ -168,8 +268,11 @@ class GeminiLiveWebSocketClient(
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 if (!completion.isCompleted) {
                     val pcmBytes = audioOut.toByteArray()
-                    val combinedText = textOut.toString().trim()
-                        .ifBlank { transcriptionOut.toString().trim() }
+                    val combinedText = resolveBestText(
+                        textOut.toString(),
+                        outputTranscriptionOut.toString(),
+                        inputTranscriptionOut.toString()
+                    )
                     if (pcmBytes.isNotEmpty() || combinedText.isNotBlank()) {
                         val wavResult = if (pcmBytes.isNotEmpty()) {
                             AudioChunkExtractor.wrapPcmAsWav(pcmBytes, detectedPcmSampleRate, 1, 16)
@@ -203,7 +306,7 @@ class GeminiLiveWebSocketClient(
             }
         })
 
-        try {
+        return try {
             completion.await()
         } catch (ex: Throwable) {
             ws.cancel()
@@ -211,8 +314,21 @@ class GeminiLiveWebSocketClient(
         }
     }
 
-    private fun sendPcmAndPromptTurn(webSocket: WebSocket, pcmData: ByteArray, userPrompt: String) {
-        // Stream 16kHz mono PCM in ~1 second (32KB) realtime chunks
+    private fun sendPcmTurn(
+        webSocket: WebSocket,
+        pcmData: ByteArray,
+        framingMode: LiveFramingMode
+    ) {
+        if (framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA) {
+            val startMsg = JSONObject().apply {
+                put("realtimeInput", JSONObject().apply {
+                    put("activityStart", JSONObject())
+                })
+            }
+            webSocket.send(startMsg.toString())
+        }
+
+        // Stream 16kHz mono PCM in 32KB (~1 second) realtime frames
         val sliceSize = 32_000
         var offset = 0
         while (offset < pcmData.size) {
@@ -221,33 +337,47 @@ class GeminiLiveWebSocketClient(
             val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
             val chunkMsg = JSONObject().apply {
                 put("realtimeInput", JSONObject().apply {
-                    put("mediaChunks", JSONArray().apply {
-                        put(JSONObject().apply {
+                    if (framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA) {
+                        put("audio", JSONObject().apply {
                             put("mimeType", "audio/pcm;rate=16000")
                             put("data", b64)
                         })
-                    })
+                    } else {
+                        put("mediaChunks", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("mimeType", "audio/pcm;rate=16000")
+                                put("data", b64)
+                            })
+                        })
+                    }
                 })
             }
             webSocket.send(chunkMsg.toString())
             offset = end
         }
 
-        // Notify stream end and trigger immediate turn response with explicit instruction
-        val turnEndMsg = JSONObject().apply {
-            put("clientContent", JSONObject().apply {
-                put("turns", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", userPrompt))
-                        })
-                    })
-                })
-                put("turnComplete", true)
+        val endMsg = JSONObject().apply {
+            put("realtimeInput", JSONObject().apply {
+                if (framingMode == LiveFramingMode.MANUAL_ACTIVITY_V1BETA) {
+                    put("activityEnd", JSONObject())
+                } else {
+                    put("audioStreamEnd", true)
+                }
             })
         }
-        webSocket.send(turnEndMsg.toString())
+        webSocket.send(endMsg.toString())
+    }
+
+    private fun resolveBestText(
+        modelText: String,
+        outputTranscript: String,
+        inputTranscript: String
+    ): String {
+        val direct = modelText.trim()
+        if (direct.isNotBlank()) return direct
+        val outTr = outputTranscript.trim()
+        if (outTr.isNotBlank()) return outTr
+        return inputTranscript.trim()
     }
 
     private fun stripWavHeaderIfPresent(bytes: ByteArray): ByteArray {

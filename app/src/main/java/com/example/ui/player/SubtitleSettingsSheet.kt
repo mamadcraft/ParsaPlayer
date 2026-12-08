@@ -430,5 +430,17 @@ fun SubtitleSettingsSheet(
                 valueRange = 0f..0.85f
             )
         }
+
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(strings.subtitleBottomMargin, style = MaterialTheme.typography.labelMedium.copy(color = Color(0xFFCBD5E1)))
+                Text("${subtitleStyle.bottomPaddingDp.toInt()} dp", style = MaterialTheme.typography.labelSmall.copy(color = Color.White))
+            }
+            SlimGlassSlider(
+                value = subtitleStyle.bottomPaddingDp,
+                onValueChange = { onUpdateStyle(subtitleStyle.copy(bottomPaddingDp = it)) },
+                valueRange = 8f..160f
+            )
+        }
     }
 }

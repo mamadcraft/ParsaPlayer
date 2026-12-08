@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ fun AiControlsSheet(
     settings: AppSettings,
     onDismiss: () -> Unit,
     onToggleTranscribe: () -> Unit,
+    onToggleDirectTranslate: () -> Unit,
     onToggleLiveDub: () -> Unit,
     onTranslateColloquial: (String) -> Unit,
     onOpenSettings: () -> Unit
@@ -126,6 +128,21 @@ fun AiControlsSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFCBD5E1),
                         maxLines = 1
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.directTranslateToggle,
+                        style = MaterialTheme.typography.labelMedium.copy(color = Color(0xFFE2E8F0)),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = uiState.isDirectTranslateTranscribe,
+                        onCheckedChange = { onToggleDirectTranslate() }
                     )
                 }
                 Button(

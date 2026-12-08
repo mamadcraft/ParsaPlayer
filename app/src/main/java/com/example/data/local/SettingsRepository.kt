@@ -67,7 +67,7 @@ class SettingsRepository(private val context: Context) {
                 subtitleTranslateModels = decodeStringList(prefs[Keys.SUBTITLE_TRANSLATE_MODELS_JSON], defaultModels.subtitleTranslateModels)
             ),
             defaultTargetLanguage = prefs[Keys.DEFAULT_TARGET_LANG] ?: "فارسی (عامیانه و روان ایرانی)",
-            aiChunkDurationSec = prefs[Keys.CHUNK_DURATION_SEC] ?: 20
+            aiChunkDurationSec = prefs[Keys.CHUNK_DURATION_SEC] ?: 12
         )
     }
 
@@ -112,7 +112,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setChunkDurationSec(seconds: Int) {
-        context.dataStore.edit { it[Keys.CHUNK_DURATION_SEC] = seconds.coerceIn(10, 45) }
+        context.dataStore.edit { it[Keys.CHUNK_DURATION_SEC] = seconds.coerceIn(6, 45) }
     }
 
     private fun encodeApiKeys(keys: List<ApiKeyEntry>): String {

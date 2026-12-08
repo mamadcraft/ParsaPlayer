@@ -92,7 +92,7 @@ data class AppSettings(
     val apiKeys: List<ApiKeyEntry> = emptyList(),
     val modelPriorities: ModelPriorityConfig = ModelPriorityConfig(),
     val defaultTargetLanguage: String = "فارسی (عامیانه و روان ایرانی)",
-    val aiChunkDurationSec: Int = 20
+    val aiChunkDurationSec: Int = 12
 )
 
 data class SubtitleCue(

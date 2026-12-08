@@ -43,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
@@ -57,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.SubtitleFontOption
 import com.example.data.model.SubtitleStyleConfig
 import com.example.ui.components.LiquidGlassPill
+import com.example.ui.components.outerSoftShadow
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PlayfairDisplayFontFamily
@@ -136,7 +136,7 @@ fun OppositeSideVerticalHud(
 
         Column(
             modifier = Modifier
-                .shadow(12.dp, RoundedCornerShape(24.dp), ambientColor = accentColor.copy(alpha = 0.25f))
+                .outerSoftShadow(cornerRadius = 24.dp, shadowColor = accentColor.copy(alpha = 0.25f), spread = 6.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(
                     Brush.verticalGradient(listOf(Color(0x661C2940), Color(0x4D0A101C)))
@@ -210,7 +210,7 @@ fun HorizontalSeekPreviewHud(
         val absDeltaSec = kotlin.math.abs(deltaMs) / 1000L
         Column(
             modifier = Modifier
-                .shadow(14.dp, RoundedCornerShape(20.dp))
+                .outerSoftShadow(cornerRadius = 20.dp, shadowColor = Color.Black.copy(alpha = 0.30f), spread = 6.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(
                     Brush.verticalGradient(listOf(Color(0x6E1B273C), Color(0x52090F1B)))
@@ -269,7 +269,7 @@ fun AiChunkLoadingOverlay(
     ) {
         Row(
             modifier = Modifier
-                .shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f))
+                .outerSoftShadow(cornerRadius = 22.dp, shadowColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f), spread = 6.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(
                     Brush.linearGradient(listOf(Color(0x731C283F), Color(0x590B111E)))
@@ -338,7 +338,7 @@ fun ResumePlaybackToast(
     ) {
         Row(
             modifier = Modifier
-                .shadow(12.dp, CircleShape)
+                .outerSoftShadow(cornerRadius = 99.dp, shadowColor = Color.Black.copy(alpha = 0.28f), spread = 5.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.horizontalGradient(listOf(Color(0x6E1B273D), Color(0x540B111E)))

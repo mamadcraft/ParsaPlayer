@@ -69,13 +69,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.local.RecentVideoEntity
 import com.example.data.media.DeviceVideoItem
 import com.example.data.media.DeviceVideoScanner
@@ -146,20 +149,23 @@ fun HomeScreen(
                     }
                 },
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (uiState.selectedFolder == null) {
-                            NeumorphicIconOrb(
-                                icon = Icons.Rounded.PlayArrow,
-                                contentDescription = strings.appName,
-                                onClick = {},
-                                size = 36.dp,
-                                iconSize = 20.dp,
-                                isActive = true
-                            )
-                        }
+                    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                    if (uiState.selectedFolder == null) {
+                        Image(
+                            painter = painterResource(
+                                id = if (isDarkTheme) {
+                                    R.drawable.logo_wordmark_dark
+                                } else {
+                                    R.drawable.logo_wordmark_light
+                                }
+                            ),
+                            contentDescription = strings.appName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .height(30.dp)
+                                .widthIn(max = 152.dp)
+                        )
+                    } else {
                         Text(
                             text = uiState.selectedFolder?.name ?: strings.appName,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -170,7 +176,7 @@ fun HomeScreen(
                 },
                 actions = {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(end = 8.dp)
                     ) {
@@ -181,8 +187,8 @@ fun HomeScreen(
                                 showSearch = !showSearch
                                 if (!showSearch) viewModel.setSearchQuery("")
                             },
-                            size = 40.dp,
-                            iconSize = 20.dp,
+                            size = 38.dp,
+                            iconSize = 19.dp,
                             isActive = showSearch
                         )
                         NeumorphicIconOrb(
@@ -191,24 +197,24 @@ fun HomeScreen(
                             onClick = {
                                 documentPickerLauncher.launch(arrayOf("video/*", "application/x-mpegURL", "application/ogg"))
                             },
-                            size = 40.dp,
-                            iconSize = 20.dp,
+                            size = 38.dp,
+                            iconSize = 19.dp,
                             modifier = Modifier.testTag("pick_video_file_button")
                         )
                         NeumorphicIconOrb(
                             icon = Icons.Rounded.Link,
                             contentDescription = strings.urlButton,
                             onClick = { showUrlDialog = true },
-                            size = 40.dp,
-                            iconSize = 20.dp,
+                            size = 38.dp,
+                            iconSize = 19.dp,
                             modifier = Modifier.testTag("open_url_button")
                         )
                         NeumorphicIconOrb(
                             icon = Icons.Rounded.Settings,
                             contentDescription = strings.settings,
                             onClick = onOpenSettings,
-                            size = 40.dp,
-                            iconSize = 20.dp,
+                            size = 38.dp,
+                            iconSize = 19.dp,
                             modifier = Modifier.testTag("home_settings_button")
                         )
                     }

@@ -1,6 +1,7 @@
 package com.example.ui.player
 
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.provider.Settings
@@ -23,18 +24,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -48,6 +56,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenRotation
@@ -85,9 +94,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -96,6 +109,7 @@ import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import com.example.data.model.AspectRatioMode
 import com.example.data.model.SubtitleStyleConfig
+import com.example.pip.FloatingPipService
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidGlassPill
 import com.example.ui.components.NeumorphicIconOrb
@@ -124,6 +138,7 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val strings = LocalAppStrings.current
     val uiLayoutDirection = LocalLayoutDirection.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -133,6 +148,8 @@ fun PlayerScreen(
     var showAudioSpeedSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var showVolumeBar by remember { mutableStateOf(false) }
+    var showPipPermissionDialog by remember { mutableStateOf(false) }
+    var isEnteringPip by remember { mutableStateOf(false) }
 
     var activeDragAxis by remember { mutableStateOf(DragGestureAxis.NONE) }
     var dragPreviewSeekMs by remember { mutableLongStateOf(0L) }
@@ -144,6 +161,26 @@ fun PlayerScreen(
     var doubleTapFeedbackText by remember { mutableStateOf<String?>(null) }
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
+
+    fun launchFloatingPipNow() {
+        val payload = viewModel.prepareForFloatingPip() ?: return
+        if (payload.videoUri.isBlank()) return
+        isEnteringPip = true
+        val svcIntent = Intent(context, FloatingPipService::class.java).apply {
+            action = FloatingPipService.ACTION_START
+        }
+        ContextCompat.startForegroundService(context, svcIntent)
+        activity?.moveTaskToBack(true)
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(context)) {
+            showPipPermissionDialog = false
+            launchFloatingPipNow()
+        }
+    }
 
     val subtitlePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -165,7 +202,34 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(videoUri) {
+        context.stopService(Intent(context, FloatingPipService::class.java))
         viewModel.loadVideo(videoUri)
+    }
+
+    // Stop playback cleanly when navigating out of PlayerScreen or backgrounding app (unless entering PiP)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isEnteringPip = false
+                    context.stopService(Intent(context, FloatingPipService::class.java))
+                    viewModel.resumeFromFloatingPipIfAny(videoUri)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    if (!isEnteringPip) {
+                        viewModel.pauseAndPersistPlayback()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (!isEnteringPip) {
+                viewModel.pauseAndPersistPlayback()
+            }
+        }
     }
 
     // Auto-dismiss compact resume popup after 6 seconds
@@ -230,6 +294,7 @@ fun PlayerScreen(
         if (uiState.isLocked) {
             viewModel.toggleLock()
         } else {
+            viewModel.pauseAndPersistPlayback()
             onBack()
         }
     }
@@ -364,13 +429,22 @@ fun PlayerScreen(
                 )
             }
 
+            val anyPanelOpen = showSubtitleSheet || showAudioSpeedSheet || showAiSheet
+            val controlsShownOnScreen = uiState.isControlsVisible && !uiState.isLocked && !anyPanelOpen
+
             // 2. Subtitles (inherit user's language LayoutDirection for clean RTL/LTR punctuation)
             CompositionLocalProvider(LocalLayoutDirection provides uiLayoutDirection) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = if (uiState.isControlsVisible && !uiState.isLocked) 144.dp else settings.subtitleStyle.bottomPaddingDp.dp)
+                        .padding(
+                            bottom = if (controlsShownOnScreen) {
+                                maxOf(144f, settings.subtitleStyle.bottomPaddingDp).dp
+                            } else {
+                                settings.subtitleStyle.bottomPaddingDp.dp
+                            }
+                        )
                 ) {
                     StyledSubtitleOverlay(
                         text = uiState.activeSubtitleText,
@@ -414,7 +488,10 @@ fun PlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
+                    .windowInsetsPadding(
+                        WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            .union(WindowInsets.statusBars)
+                    )
                     .padding(top = 18.dp)
             ) {
                 LiquidGlassPill(
@@ -475,7 +552,10 @@ fun PlayerScreen(
                     onDismiss = viewModel::dismissResumePopup,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .statusBarsPadding()
+                        .windowInsetsPadding(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                                .union(WindowInsets.statusBars)
+                        )
                         .padding(top = 66.dp)
                 )
             }
@@ -500,14 +580,19 @@ fun PlayerScreen(
             }
 
             // 9. Full Player Controls (hidden gracefully when partial panels are open so video stays unobstructed)
-            val anyPanelOpen = showSubtitleSheet || showAudioSpeedSheet || showAiSheet
+            val topCutoutInsets = WindowInsets.displayCutout
+                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                .union(WindowInsets.statusBars)
+            val bottomCutoutInsets = WindowInsets.navigationBars
+                .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+
             AnimatedVisibility(
-                visible = uiState.isControlsVisible && !uiState.isLocked && !anyPanelOpen,
+                visible = controlsShownOnScreen,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Top Translucent Glass Bar
+                    // Top Translucent Glass Bar (padded cleanly away from display cutout / hole punch)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -515,26 +600,31 @@ fun PlayerScreen(
                             .background(
                                 Brush.verticalGradient(listOf(Color(0x7005080F), Color.Transparent))
                             )
-                            .statusBarsPadding()
+                            .windowInsetsPadding(topCutoutInsets)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .widthIn(min = 110.dp)
+                                .weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             NeumorphicIconOrb(
                                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = strings.back,
-                                onClick = onBack,
-                                size = 40.dp,
-                                iconSize = 20.dp,
+                                onClick = {
+                                    viewModel.pauseAndPersistPlayback()
+                                    onBack()
+                                },
+                                size = 38.dp,
+                                iconSize = 19.dp,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("player_back_button")
                             )
-                            Column(modifier = Modifier.padding(end = 8.dp)) {
+                            Column(modifier = Modifier.padding(end = 6.dp)) {
                                 Text(
                                     text = uiState.videoTitle,
                                     style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
@@ -554,7 +644,7 @@ fun PlayerScreen(
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             LiquidGlassPill(
                                 text = "AI",
@@ -565,11 +655,26 @@ fun PlayerScreen(
                                 modifier = Modifier.testTag("open_ai_sheet_button")
                             )
                             NeumorphicIconOrb(
+                                icon = Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = strings.pipButtonLabel,
+                                onClick = {
+                                    if (Settings.canDrawOverlays(context)) {
+                                        launchFloatingPipNow()
+                                    } else {
+                                        showPipPermissionDialog = true
+                                    }
+                                },
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                darkOverlay = true,
+                                modifier = Modifier.testTag("pip_mode_button")
+                            )
+                            NeumorphicIconOrb(
                                 icon = Icons.Rounded.Subtitles,
                                 contentDescription = strings.subtitlesHeader,
                                 onClick = { showSubtitleSheet = true },
-                                size = 40.dp,
-                                iconSize = 20.dp,
+                                size = 38.dp,
+                                iconSize = 19.dp,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("open_subtitles_button")
                             )
@@ -577,8 +682,8 @@ fun PlayerScreen(
                                 icon = Icons.Rounded.Audiotrack,
                                 contentDescription = strings.audioTracks,
                                 onClick = { showAudioSpeedSheet = true },
-                                size = 40.dp,
-                                iconSize = 20.dp,
+                                size = 38.dp,
+                                iconSize = 19.dp,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("open_audio_sheet_button")
                             )
@@ -586,8 +691,8 @@ fun PlayerScreen(
                                 icon = Icons.Rounded.AspectRatio,
                                 contentDescription = strings.aspectFit,
                                 onClick = { viewModel.cycleAspectRatio() },
-                                size = 40.dp,
-                                iconSize = 20.dp,
+                                size = 38.dp,
+                                iconSize = 19.dp,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("aspect_ratio_button")
                             )
@@ -605,8 +710,8 @@ fun PlayerScreen(
                                         }
                                     }
                                 },
-                                size = 40.dp,
-                                iconSize = 20.dp,
+                                size = 38.dp,
+                                iconSize = 19.dp,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("rotate_screen_button")
                             )
@@ -614,8 +719,8 @@ fun PlayerScreen(
                                 icon = Icons.Rounded.Lock,
                                 contentDescription = strings.lockScreen,
                                 onClick = { viewModel.toggleLock() },
-                                size = 40.dp,
-                                iconSize = 20.dp,
+                                size = 38.dp,
+                                iconSize = 19.dp,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("lock_player_button")
                             )
@@ -637,7 +742,7 @@ fun PlayerScreen(
                             translucentDarkOverlay = true,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .statusBarsPadding()
+                                .windowInsetsPadding(topCutoutInsets)
                                 .padding(top = 64.dp)
                         ) {
                             Text(
@@ -697,7 +802,7 @@ fun PlayerScreen(
                             .background(
                                 Brush.verticalGradient(listOf(Color.Transparent, Color(0x8A05080F)))
                             )
-                            .navigationBarsPadding()
+                            .windowInsetsPadding(bottomCutoutInsets)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -813,19 +918,6 @@ fun PlayerScreen(
                             )
 
                             LiquidGlassPill(
-                                text = if (uiState.audioTracks.size > 1) {
-                                    "${strings.audioTracks} (${uiState.audioTracks.size})"
-                                } else {
-                                    strings.audioTracks
-                                },
-                                icon = Icons.Rounded.Audiotrack,
-                                onClick = { showAudioSpeedSheet = true },
-                                isActive = showAudioSpeedSheet,
-                                darkOverlay = true,
-                                modifier = Modifier.testTag("audio_tracks_pill")
-                            )
-
-                            LiquidGlassPill(
                                 text = strings.transcribeShort,
                                 icon = Icons.Rounded.AutoAwesome,
                                 onClick = { viewModel.toggleAiTranscribe() },
@@ -881,10 +973,78 @@ fun PlayerScreen(
             settings = settings,
             onDismiss = { showAiSheet = false },
             onToggleTranscribe = viewModel::toggleAiTranscribe,
+            onToggleDirectTranslate = viewModel::toggleDirectTranslateTranscribe,
             onToggleLiveDub = viewModel::toggleAiLiveDub,
             onTranslateColloquial = { lang -> viewModel.translateTranscriptColloquial(lang) },
             onOpenSettings = onOpenSettings
         )
+
+        if (showPipPermissionDialog) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                LiquidGlassCard(
+                    cornerRadius = 24.dp,
+                    elevation = 16.dp,
+                    translucentDarkOverlay = true,
+                    modifier = Modifier.widthIn(max = 400.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = strings.pipPermissionTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                        Text(
+                            text = strings.pipPermissionBody,
+                            style = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFFE2E8F0))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LiquidGlassPill(
+                                text = strings.cancel,
+                                onClick = { showPipPermissionDialog = false },
+                                darkOverlay = true
+                            )
+                            Box(Modifier.size(8.dp))
+                            LiquidGlassPill(
+                                text = strings.grantOverlayPermission,
+                                onClick = {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    overlayPermissionLauncher.launch(intent)
+                                },
+                                isActive = true,
+                                darkOverlay = true
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         val activeError = uiState.aiErrorMessage ?: uiState.playerError
         if (activeError != null) {

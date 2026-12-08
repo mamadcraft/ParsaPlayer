@@ -52,12 +52,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,8 +73,38 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
+ * Draws a soft outer glow / ambient shadow strictly OUTSIDE the shape bounds (`ClipOp.Difference`)
+ * so no polygonal shadow ever bleeds behind translucent liquid-glass fills.
+ */
+fun Modifier.outerSoftShadow(
+    cornerRadius: Dp,
+    shadowColor: Color,
+    spread: Dp = 6.dp
+): Modifier = drawBehind {
+    val spreadPx = spread.toPx()
+    val rPx = cornerRadius.toPx().coerceAtMost(size.minDimension / 2f)
+    val innerPath = Path().apply {
+        addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(rPx, rPx)))
+    }
+    clipPath(innerPath, clipOp = ClipOp.Difference) {
+        val steps = 4
+        for (i in steps downTo 1) {
+            val frac = i / steps.toFloat()
+            val pad = spreadPx * frac
+            val alpha = shadowColor.alpha * (1f - frac * 0.72f) * 0.42f
+            drawRoundRect(
+                color = shadowColor.copy(alpha = alpha),
+                topLeft = Offset(-pad, -pad * 0.35f),
+                size = Size(size.width + pad * 2f, size.height + pad * 1.85f),
+                cornerRadius = CornerRadius(rPx + pad, rPx + pad)
+            )
+        }
+    }
+}
+
+/**
  * Liquid-glass + soft-neumorphic card with translucent frosted fill, specular edge bevel,
- * and ambient elevation.
+ * and clean outer-only shadow (no inner shadow artifacts).
  */
 @Composable
 fun LiquidGlassCard(
@@ -87,20 +122,20 @@ fun LiquidGlassCard(
     val bgBrush = when {
         translucentDarkOverlay -> Brush.linearGradient(
             listOf(
-                Color(0xFF1A263D).copy(alpha = 0.44f),
-                Color(0xFF0A101E).copy(alpha = 0.34f)
+                Color(0xFF1A263D).copy(alpha = 0.42f),
+                Color(0xFF0A101E).copy(alpha = 0.32f)
             )
         )
         isDark -> Brush.linearGradient(
             listOf(
-                Color(0xFF1A2336).copy(alpha = 0.72f),
-                Color(0xFF0E1422).copy(alpha = 0.60f)
+                Color(0xFF1A2336).copy(alpha = 0.78f),
+                Color(0xFF0E1422).copy(alpha = 0.68f)
             )
         )
         else -> Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.88f),
-                Color(0xFFF1F5F9).copy(alpha = 0.74f)
+                Color.White.copy(alpha = 0.96f),
+                Color(0xFFF3F6FA).copy(alpha = 0.92f)
             )
         )
     }
@@ -115,17 +150,23 @@ fun LiquidGlassCard(
         )
         isDark -> Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.26f),
+                Color.White.copy(alpha = 0.24f),
                 Color.White.copy(alpha = 0.06f),
                 primary.copy(alpha = 0.18f)
             )
         )
         else -> Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.95f),
-                Color(0xFFCBD5E1).copy(alpha = 0.55f)
+                Color.White,
+                Color(0xFFCBD5E1).copy(alpha = 0.70f)
             )
         )
+    }
+
+    val shadowColor = when {
+        translucentDarkOverlay -> primary.copy(alpha = 0.26f)
+        isDark -> Color.Black.copy(alpha = 0.45f)
+        else -> Color(0xFF64748B).copy(alpha = 0.22f)
     }
 
     val clickableMod = if (onClick != null) {
@@ -136,11 +177,10 @@ fun LiquidGlassCard(
 
     Box(
         modifier = modifier
-            .shadow(
-                elevation = elevation,
-                shape = shape,
-                ambientColor = primary.copy(alpha = if (translucentDarkOverlay) 0.22f else 0.18f),
-                spotColor = Color.Black.copy(alpha = if (translucentDarkOverlay) 0.28f else 0.35f)
+            .outerSoftShadow(
+                cornerRadius = cornerRadius,
+                shadowColor = shadowColor,
+                spread = (elevation.value * 0.65f).coerceIn(2f, 9f).dp
             )
             .clip(shape)
             .background(bgBrush)
@@ -151,7 +191,8 @@ fun LiquidGlassCard(
 }
 
 /**
- * Translucent Liquid-Glass + Soft-Neumorphic circular icon button.
+ * Translucent Liquid-Glass + Soft-Neumorphic circular icon button with smooth outer radial halo
+ * (completely free of Skia octagonal shadow polygons).
  */
 @Composable
 fun NeumorphicIconOrb(
@@ -170,20 +211,20 @@ fun NeumorphicIconOrb(
 
     val fillBrush = when {
         isActive && darkOverlay -> Brush.linearGradient(
-            listOf(primary.copy(alpha = 0.72f), secondary.copy(alpha = 0.60f))
+            listOf(primary.copy(alpha = 0.68f), secondary.copy(alpha = 0.56f))
         )
         isActive -> Brush.linearGradient(listOf(primary, secondary))
         darkOverlay -> Brush.linearGradient(
-            listOf(Color(0x5225344E), Color(0x3D0B1220))
+            listOf(Color(0x4D25344E), Color(0x360B1220))
         )
         isDark -> Brush.linearGradient(listOf(Color(0xB81E293B), Color(0xAD0F172A)))
-        else -> Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFE2E8F0)))
+        else -> Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEAF0F6)))
     }
 
     val rimBrush = if (isActive) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.58f), Color.White.copy(alpha = 0.16f)))
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.60f), Color.White.copy(alpha = 0.16f)))
     } else if (isDark) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.Black.copy(alpha = 0.28f)))
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f)))
     } else {
         Brush.linearGradient(listOf(Color.White, Color(0xFFCBD5E1)))
     }
@@ -194,15 +235,37 @@ fun NeumorphicIconOrb(
         else -> Color(0xFF0F172A)
     }
 
+    val haloColor = when {
+        isActive -> primary.copy(alpha = 0.42f)
+        isDark -> Color.Black.copy(alpha = 0.32f)
+        else -> Color(0xFF64748B).copy(alpha = 0.24f)
+    }
+
     Box(
         modifier = modifier
             .size(size)
-            .shadow(
-                elevation = if (isActive) 10.dp else 5.dp,
-                shape = CircleShape,
-                ambientColor = if (isActive) primary.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.22f),
-                spotColor = if (isActive) primary.copy(alpha = 0.40f) else Color.Black.copy(alpha = 0.28f)
-            )
+            .drawBehind {
+                val radius = this.size.minDimension / 2f
+                val outerRadius = radius + if (isActive) 8.dp.toPx() else 5.dp.toPx()
+                val edgeStop = (radius / outerRadius).coerceIn(0.4f, 0.92f)
+                val innerCircle = Path().apply {
+                    addOval(Rect(Offset.Zero, this@drawBehind.size))
+                }
+                clipPath(innerCircle, clipOp = ClipOp.Difference) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0f to Color.Transparent,
+                                edgeStop to haloColor,
+                                1f to Color.Transparent
+                            ),
+                            center = Offset(this@drawBehind.size.width / 2f, this@drawBehind.size.height / 2f + 1.5.dp.toPx()),
+                            radius = outerRadius
+                        ),
+                        radius = outerRadius
+                    )
+                }
+            }
             .clip(CircleShape)
             .background(fillBrush)
             .border(1.dp, rimBrush, CircleShape)
@@ -219,7 +282,7 @@ fun NeumorphicIconOrb(
 }
 
 /**
- * Translucent single-line Liquid-Glass + Neumorphic pill button.
+ * Translucent single-line Liquid-Glass + Neumorphic pill button (no polygon shadow bleed).
  */
 @Composable
 fun LiquidGlassPill(
@@ -236,20 +299,20 @@ fun LiquidGlassPill(
 
     val bgBrush = when {
         isActive && darkOverlay -> Brush.horizontalGradient(
-            listOf(primary.copy(alpha = 0.74f), secondary.copy(alpha = 0.62f))
+            listOf(primary.copy(alpha = 0.72f), secondary.copy(alpha = 0.60f))
         )
         isActive -> Brush.horizontalGradient(listOf(primary, secondary))
         darkOverlay -> Brush.horizontalGradient(
-            listOf(Color(0x4D24334C), Color(0x380D1526))
+            listOf(Color(0x4A24334C), Color(0x360D1526))
         )
         isDark -> Brush.horizontalGradient(listOf(Color(0xAD1E293B), Color(0xA30F172A)))
-        else -> Brush.horizontalGradient(listOf(Color(0xF0FFFFFF), Color(0xE0E2E8F0)))
+        else -> Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEDF2F7)))
     }
 
     val rimBrush = if (isActive) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.14f)))
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.52f), Color.White.copy(alpha = 0.14f)))
     } else if (isDark) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.34f), Color.Black.copy(alpha = 0.22f)))
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.08f)))
     } else {
         Brush.linearGradient(listOf(Color.White, Color(0xFFCBD5E1)))
     }
@@ -260,12 +323,18 @@ fun LiquidGlassPill(
         else -> Color(0xFF0F172A)
     }
 
+    val outerShadow = when {
+        isActive -> primary.copy(alpha = 0.34f)
+        isDark -> Color.Black.copy(alpha = 0.24f)
+        else -> Color(0xFF64748B).copy(alpha = 0.18f)
+    }
+
     Row(
         modifier = modifier
-            .shadow(
-                elevation = if (isActive) 8.dp else 4.dp,
-                shape = CircleShape,
-                ambientColor = if (isActive) primary.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.20f)
+            .outerSoftShadow(
+                cornerRadius = 99.dp,
+                shadowColor = outerShadow,
+                spread = 4.dp
             )
             .clip(CircleShape)
             .background(bgBrush)
@@ -363,7 +432,6 @@ fun SlimVideoSeekBar(
             val trackTop = centerY - trackHeight / 2f
             val cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
-            // Inactive background track
             drawRoundRect(
                 color = Color.White.copy(alpha = 0.24f),
                 topLeft = Offset(0f, trackTop),
@@ -371,7 +439,6 @@ fun SlimVideoSeekBar(
                 cornerRadius = cornerRadius
             )
 
-            // Buffered progress track
             if (bufferedFraction > 0f) {
                 drawRoundRect(
                     color = Color.White.copy(alpha = 0.36f),
@@ -381,7 +448,6 @@ fun SlimVideoSeekBar(
                 )
             }
 
-            // Active progress track
             val activeWidth = size.width * progressFraction
             if (activeWidth > 0f) {
                 drawRoundRect(
@@ -392,27 +458,23 @@ fun SlimVideoSeekBar(
                 )
             }
 
-            // Circular thumb dot (no vertical line!)
             val thumbRadius = if (isDragging) 8.dp.toPx() else 6.5.dp.toPx()
             val thumbX = activeWidth.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
             val thumbCenter = Offset(thumbX, centerY)
 
-            // Outer soft glow halo
             drawCircle(
-                color = primary.copy(alpha = if (isDragging) 0.38f else 0.26f),
-                radius = thumbRadius * 1.65f,
+                color = primary.copy(alpha = if (isDragging) 0.36f else 0.24f),
+                radius = thumbRadius * 1.6f,
                 center = thumbCenter
             )
-            // Outer accent ring
             drawCircle(
                 color = primary,
                 radius = thumbRadius,
                 center = thumbCenter
             )
-            // Crisp specular core
             drawCircle(
                 color = Color.White,
-                radius = thumbRadius * 0.56f,
+                radius = thumbRadius * 0.54f,
                 center = thumbCenter
             )
         }
@@ -515,8 +577,7 @@ fun SlimGlassSlider(
 /**
  * Non-blocking Liquid Glass + Neumorphic partial overlay panel:
  * - Portrait: occupies bottom ~44% of screen
- * - Landscape: occupies side ~42% of screen
- * Never dims or blocks the visible video area.
+ * - Landscape: occupies side ~43% of screen
  */
 @Composable
 fun PartialGlassOverlayPanel(
@@ -537,7 +598,6 @@ fun PartialGlassOverlayPanel(
         val panelWidth = (maxWidth * 0.43f).coerceIn(290.dp, 390.dp)
         val panelMaxHeight = (maxHeight * 0.45f).coerceAtLeast(250.dp)
 
-        // Transparent tap-outside catcher so the video remains 100% bright & visible
         if (visible) {
             Box(
                 modifier = Modifier
@@ -550,16 +610,17 @@ fun PartialGlassOverlayPanel(
             )
         }
 
+        val cornerDp = 26.dp
         val shape = if (isLandscape) {
-            RoundedCornerShape(topStart = 26.dp, bottomStart = 26.dp)
+            RoundedCornerShape(topStart = cornerDp, bottomStart = cornerDp)
         } else {
-            RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+            RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
         }
 
         val glassBg = Brush.linearGradient(
             listOf(
-                Color(0xFF141E30).copy(alpha = 0.56f),
-                Color(0xFF0A101D).copy(alpha = 0.44f)
+                Color(0xFF141E30).copy(alpha = 0.54f),
+                Color(0xFF0A101D).copy(alpha = 0.42f)
             )
         )
         val glassBorder = Brush.linearGradient(
@@ -594,16 +655,14 @@ fun PartialGlassOverlayPanel(
                         .fillMaxWidth()
                         .heightIn(max = panelMaxHeight)
                 })
-                    .shadow(
-                        elevation = 16.dp,
-                        shape = shape,
-                        ambientColor = primary.copy(alpha = 0.25f),
-                        spotColor = Color.Black.copy(alpha = 0.40f)
+                    .outerSoftShadow(
+                        cornerRadius = cornerDp,
+                        shadowColor = primary.copy(alpha = 0.24f),
+                        spread = 7.dp
                     )
                     .clip(shape)
                     .background(glassBg)
                     .border(1.dp, glassBorder, shape)
-                    // Consume taps inside the panel so they don't bubble to dismiss catcher
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -624,7 +683,6 @@ fun PartialGlassOverlayPanel(
                     Spacer(Modifier.height(8.dp))
                 }
 
-                // Compact glass header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

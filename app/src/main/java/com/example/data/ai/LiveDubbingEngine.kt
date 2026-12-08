@@ -64,8 +64,23 @@ class LiveDubbingEngine(
         }
     }
 
-    fun playGeminiAudioChunk(chunkStartMs: Long, audioBytes: ByteArray) {
-        if (lastPlayedAudioChunkStart == chunkStartMs) return
+    fun playGeminiAudioChunk(chunkStartMs: Long, audioBytes: ByteArray, isVideoPlaying: Boolean) {
+        if (!isVideoPlaying) {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
+                onDuckOriginalAudio(false)
+            }
+            return
+        }
+        if (lastPlayedAudioChunkStart == chunkStartMs) {
+            if (mediaPlayer != null && mediaPlayer?.isPlaying == false) {
+                runCatching {
+                    onDuckOriginalAudio(true)
+                    mediaPlayer?.start()
+                }
+            }
+            return
+        }
         lastPlayedAudioChunkStart = chunkStartMs
         stopMediaPlayerOnly()
 

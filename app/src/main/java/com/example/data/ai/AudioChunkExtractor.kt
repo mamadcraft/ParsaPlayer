@@ -2,20 +2,31 @@ package com.example.data.ai
 
 import android.content.Context
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+data class AudioPayload(
+    val mimeType: String,
+    val bytes: ByteArray
+)
 
 object AudioChunkExtractor {
 
     private const val TARGET_SAMPLE_RATE = 16000
 
-    suspend fun extractWavChunk(
+    /**
+     * Extracts raw 16kHz Mono 16-bit PCM bytes for a video time window.
+     */
+    suspend fun extractPcm16kMono(
         context: Context,
         uri: Uri,
         startMs: Long,
@@ -38,11 +49,11 @@ object AudioChunkExtractor {
                     }
                 }
                 require(audioTrackIndex >= 0 && audioFormat != null) {
-                    "تراک صوتی در این ویدیو پیدا نشد."
+                    "No audio track found in video."
                 }
 
                 extractor.selectTrack(audioTrackIndex)
-                val startUs = (startMs.coerceAtLeast(0L)) * 1000L
+                val startUs = startMs.coerceAtLeast(0L) * 1000L
                 val endUs = startUs + durationMs * 1000L
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
@@ -113,14 +124,131 @@ object AudioChunkExtractor {
 
                 val pcmBytes = pcmOut.toByteArray()
                 require(pcmBytes.isNotEmpty()) {
-                    "داده صوتی قابل پردازش در این بازه زمانی یافت نشد."
+                    "No audio data in this segment."
                 }
-                wrapPcmAsWav(pcmBytes, TARGET_SAMPLE_RATE, 1, 16)
+                pcmBytes
             } finally {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
                 runCatching { extractor.release() }
             }
+        }
+    }
+
+    /**
+     * Compresses 16kHz Mono PCM into a ~24kbps AAC M4A container (~10x smaller than WAV)
+     * for ultra-fast REST upload to Gemini models. Falls back to WAV if encoder is unavailable.
+     */
+    suspend fun compressPcmToFastRestAudio(context: Context, pcmBytes: ByteArray): AudioPayload =
+        withContext(Dispatchers.IO) {
+            val encodedM4a = runCatching {
+                encodePcmToM4a(context, pcmBytes, TARGET_SAMPLE_RATE, 24_000)
+            }.getOrNull()
+
+            if (encodedM4a != null && encodedM4a.isNotEmpty()) {
+                AudioPayload(mimeType = "audio/mp4", bytes = encodedM4a)
+            } else {
+                AudioPayload(
+                    mimeType = "audio/wav",
+                    bytes = wrapPcmAsWav(pcmBytes, TARGET_SAMPLE_RATE, 1, 16)
+                )
+            }
+        }
+
+    private fun encodePcmToM4a(
+        context: Context,
+        pcmBytes: ByteArray,
+        sampleRate: Int,
+        bitRate: Int
+    ): ByteArray {
+        val tempFile = File.createTempFile("parsa_clip_", ".m4a", context.cacheDir)
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            }
+
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+
+            muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var trackIndex = -1
+            var muxerStarted = false
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var offset = 0
+            var inputDone = false
+            var outputDone = false
+            var ptsUs = 0L
+            val bytesPerSample = 2
+            val timeoutUs = 10_000L
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIdx = encoder.dequeueInputBuffer(timeoutUs)
+                    if (inIdx >= 0) {
+                        val inBuf = encoder.getInputBuffer(inIdx)!!
+                        inBuf.clear()
+                        if (offset >= pcmBytes.size) {
+                            encoder.queueInputBuffer(
+                                inIdx,
+                                0,
+                                0,
+                                ptsUs,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputDone = true
+                        } else {
+                            val toWrite = minOf(inBuf.remaining(), pcmBytes.size - offset)
+                            inBuf.put(pcmBytes, offset, toWrite)
+                            val samples = toWrite / bytesPerSample
+                            encoder.queueInputBuffer(inIdx, 0, toWrite, ptsUs, 0)
+                            offset += toWrite
+                            ptsUs += (samples * 1_000_000L) / sampleRate
+                        }
+                    }
+                }
+
+                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, timeoutUs)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val outBuf = encoder.getOutputBuffer(outIdx)
+                        if (outBuf != null && bufferInfo.size > 0 &&
+                            (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                            muxerStarted
+                        ) {
+                            outBuf.position(bufferInfo.offset)
+                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(trackIndex, outBuf, bufferInfo)
+                        }
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+
+            if (muxerStarted) {
+                muxer.stop()
+            }
+            return tempFile.readBytes()
+        } finally {
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { muxer?.release() }
+            tempFile.delete()
         }
     }
 
@@ -163,8 +291,8 @@ object AudioChunkExtractor {
             putInt(totalDataLen)
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // PCM chunk size
-            putShort(1.toShort()) // AudioFormat = 1 (PCM)
+            putInt(16)
+            putShort(1.toShort())
             putShort(channels.toShort())
             putInt(sampleRate)
             putInt(byteRate)
