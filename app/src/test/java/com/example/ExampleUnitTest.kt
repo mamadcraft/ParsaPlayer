@@ -77,4 +77,38 @@ class ExampleUnitTest {
         assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe"))
         assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe-live"))
     }
+
+    @Test
+    fun liveTranscriptMerging_handlesCumulativeDeltasDuplicatesAndInterim() {
+        val buf = StringBuilder()
+        com.example.data.ai.GeminiLiveWebSocketClient.appendTranscriptSegment(buf, "Hello")
+        com.example.data.ai.GeminiLiveWebSocketClient.appendTranscriptSegment(buf, "Hello world.")
+        com.example.data.ai.GeminiLiveWebSocketClient.appendTranscriptSegment(buf, "Hello world.")
+        com.example.data.ai.GeminiLiveWebSocketClient.appendTranscriptSegment(buf, "How are you?")
+        assertEquals("Hello world. How are you?", buf.toString())
+
+        val combined = com.example.data.ai.GeminiLiveWebSocketClient.mergeTranscriptAndInterim(
+            finalized = "Hello world.",
+            interim = "How are"
+        )
+        assertEquals("Hello world. How are", combined)
+
+        val onlyInput = com.example.data.ai.GeminiLiveWebSocketClient.resolveBestResponse(
+            modelText = "",
+            outputTranscript = "",
+            inputTranscript = "Hello world.",
+            audioWavBytes = null
+        )
+        assertEquals(true, onlyInput.cameFromInputTranscriptionOnly)
+        assertEquals("Hello world.", onlyInput.text)
+
+        val fromModel = com.example.data.ai.GeminiLiveWebSocketClient.resolveBestResponse(
+            modelText = "سلام دنیا.",
+            outputTranscript = "",
+            inputTranscript = "Hello world.",
+            audioWavBytes = null
+        )
+        assertEquals(false, fromModel.cameFromInputTranscriptionOnly)
+        assertEquals("سلام دنیا.", fromModel.text)
+    }
 }

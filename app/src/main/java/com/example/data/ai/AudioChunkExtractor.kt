@@ -1,18 +1,21 @@
 package com.example.data.ai
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.roundToInt
 
 data class AudioPayload(
     val mimeType: String,
@@ -55,11 +58,18 @@ object AudioChunkExtractor {
                 extractor.selectTrack(audioTrackIndex)
                 val startUs = startMs.coerceAtLeast(0L) * 1000L
                 val endUs = startUs + durationMs * 1000L
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
                 val mime = audioFormat.getString(MediaFormat.KEY_MIME)!!
                 var inputSampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 var inputChannels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                var inputPcmEncoding = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    audioFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                ) {
+                    audioFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                } else {
+                    AudioFormat.ENCODING_PCM_16BIT
+                }
 
                 codec = MediaCodec.createDecoderByType(mime)
                 codec.configure(audioFormat, null, null, 0)
@@ -78,7 +88,7 @@ object AudioChunkExtractor {
                             val inputBuffer = codec.getInputBuffer(inIdx)!!
                             val sampleSize = extractor.readSampleData(inputBuffer, 0)
                             val sampleTime = extractor.sampleTime
-                            if (sampleSize < 0 || sampleTime > endUs) {
+                            if (sampleSize < 0 || (sampleTime >= 0L && sampleTime > endUs)) {
                                 codec.queueInputBuffer(
                                     inIdx,
                                     0,
@@ -104,15 +114,27 @@ object AudioChunkExtractor {
                             if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                                 inputChannels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                             }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                                outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                            ) {
+                                inputPcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
                         }
                         outIdx >= 0 -> {
                             val outBuf = codec.getOutputBuffer(outIdx)
-                            if (outBuf != null && bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= startUs - 30_000L) {
+                            val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            if (!isConfig && outBuf != null && bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= startUs - 30_000L) {
                                 val chunk = ByteArray(bufferInfo.size)
                                 outBuf.position(bufferInfo.offset)
                                 outBuf.limit(bufferInfo.offset + bufferInfo.size)
                                 outBuf.get(chunk)
-                                writeResampledMono16k(chunk, inputSampleRate, inputChannels, pcmOut)
+                                writeResampledMono16k(
+                                    rawPcmBytes = chunk,
+                                    sampleRate = inputSampleRate,
+                                    channels = inputChannels,
+                                    pcmEncoding = inputPcmEncoding,
+                                    out = pcmOut
+                                )
                             }
                             codec.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -253,32 +275,125 @@ object AudioChunkExtractor {
     }
 
     private fun writeResampledMono16k(
-        pcm16Bytes: ByteArray,
+        rawPcmBytes: ByteArray,
         sampleRate: Int,
         channels: Int,
+        pcmEncoding: Int,
         out: ByteArrayOutputStream
     ) {
-        val totalFrames = pcm16Bytes.size / (2 * channels.coerceAtLeast(1))
-        if (totalFrames <= 0) return
-
-        val shorts = ShortArray(pcm16Bytes.size / 2)
-        ByteBuffer.wrap(pcm16Bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+        val ch = channels.coerceAtLeast(1)
+        val monoFloats = decodeToNormalizedMono(rawPcmBytes, ch, pcmEncoding)
+        if (monoFloats.isEmpty()) return
 
         val step = sampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
-        var pos = 0.0
-        while (pos.toInt() < totalFrames) {
-            val frameIdx = pos.toInt()
-            var sum = 0
-            for (c in 0 until channels) {
-                val sampleIdx = frameIdx * channels + c
-                if (sampleIdx < shorts.size) {
-                    sum += shorts[sampleIdx].toInt()
+        if (step <= 1.01) {
+            // Upsample or 1:1 with linear interpolation
+            var pos = 0.0
+            while (pos < monoFloats.size) {
+                val i0 = pos.toInt().coerceIn(0, monoFloats.lastIndex)
+                val i1 = (i0 + 1).coerceAtMost(monoFloats.lastIndex)
+                val frac = (pos - i0).toFloat()
+                val sample = monoFloats[i0] + (monoFloats[i1] - monoFloats[i0]) * frac
+                val s16 = (sample.coerceIn(-1f, 1f) * 32767f).roundToInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                out.write(s16 and 0xFF)
+                out.write((s16 shr 8) and 0xFF)
+                pos += step
+            }
+        } else {
+            // Downsample with box-averaging anti-alias filter across [pos, pos + step)
+            var pos = 0.0
+            while (pos < monoFloats.size) {
+                val startIdx = pos.toInt().coerceIn(0, monoFloats.lastIndex)
+                val endIdx = (pos + step).toInt().coerceIn(startIdx + 1, monoFloats.size)
+                var sum = 0f
+                for (i in startIdx until endIdx) {
+                    sum += monoFloats[i]
+                }
+                val avg = sum / (endIdx - startIdx).coerceAtLeast(1)
+                val s16 = (avg.coerceIn(-1f, 1f) * 32767f).roundToInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                out.write(s16 and 0xFF)
+                out.write((s16 shr 8) and 0xFF)
+                pos += step
+            }
+        }
+    }
+
+    private fun decodeToNormalizedMono(
+        rawBytes: ByteArray,
+        channels: Int,
+        pcmEncoding: Int
+    ): FloatArray {
+        val bb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val totalFloats = rawBytes.size / 4
+                val frames = totalFloats / channels
+                if (frames <= 0) return FloatArray(0)
+                val fb = bb.asFloatBuffer()
+                FloatArray(frames) {
+                    var sum = 0f
+                    for (c in 0 until channels) {
+                        sum += fb.get()
+                    }
+                    sum / channels
                 }
             }
-            val monoSample = (sum / channels.coerceAtLeast(1)).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            out.write(monoSample.toInt() and 0xFF)
-            out.write((monoSample.toInt() shr 8) and 0xFF)
-            pos += step
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val frames = rawBytes.size / channels
+                if (frames <= 0) return FloatArray(0)
+                FloatArray(frames) { f ->
+                    var sum = 0f
+                    for (c in 0 until channels) {
+                        val unsigned = rawBytes[f * channels + c].toInt() and 0xFF
+                        sum += (unsigned - 128) / 128f
+                    }
+                    sum / channels
+                }
+            }
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val frames = rawBytes.size / (3 * channels)
+                if (frames <= 0) return FloatArray(0)
+                FloatArray(frames) { f ->
+                    var sum = 0f
+                    for (c in 0 until channels) {
+                        val base = (f * channels + c) * 3
+                        val b0 = rawBytes[base].toInt() and 0xFF
+                        val b1 = rawBytes[base + 1].toInt() and 0xFF
+                        val b2 = rawBytes[base + 2].toInt()
+                        val v24 = (b2 shl 16) or (b1 shl 8) or b0
+                        sum += v24 / 8388608f
+                    }
+                    sum / channels
+                }
+            }
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                val frames = rawBytes.size / (4 * channels)
+                if (frames <= 0) return FloatArray(0)
+                val ib = bb.asIntBuffer()
+                FloatArray(frames) {
+                    var sum = 0f
+                    for (c in 0 until channels) {
+                        sum += ib.get() / 2147483648f
+                    }
+                    sum / channels
+                }
+            }
+            else -> {
+                // ENCODING_PCM_16BIT
+                val totalShorts = rawBytes.size / 2
+                val frames = totalShorts / channels
+                if (frames <= 0) return FloatArray(0)
+                val sb = bb.asShortBuffer()
+                FloatArray(frames) {
+                    var sum = 0f
+                    for (c in 0 until channels) {
+                        sum += sb.get() / 32768f
+                    }
+                    sum / channels
+                }
+            }
         }
     }
 

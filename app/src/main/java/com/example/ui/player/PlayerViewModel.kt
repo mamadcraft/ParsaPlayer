@@ -268,29 +268,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             videoRepo.recordOpenedVideo(uriString, title)
             val saved = existingBeforeOpen ?: videoRepo.getVideo(uriString)
 
-            val cachedTranscript = videoRepo.decodeCues(saved?.aiTranscriptJson)
-            val cachedTranslation = videoRepo.decodeCues(saved?.aiTranslatedJson)
-
-            // Reconstruct actual covered intervals from cached cues without snapping to 00:00 grid
-            cachedTranscript.sortedBy { it.startMs }.forEach { cue ->
-                mergeRange(transcribedRanges, cue.startMs..(cue.endMs + 2500L), mergeGapMs = 6500L)
-            }
-
             val shouldResume = saved != null &&
                 saved.lastPositionMs > 3000L &&
                 (saved.durationMs == 0L || saved.lastPositionMs < saved.durationMs - 5000L)
 
             _uiState.update { state ->
                 state.copy(
-                    aiTranscribedCues = cachedTranscript,
-                    aiTranslatedCues = cachedTranslation,
+                    aiTranscribedCues = emptyList(),
+                    aiTranslatedCues = emptyList(),
                     subtitleOffsetMs = saved?.subtitleOffsetMs ?: 0L,
-                    resumedFromMs = if (shouldResume) saved?.lastPositionMs else null,
-                    subtitleSource = when {
-                        cachedTranslation.isNotEmpty() -> SubtitleSourceType.AI_TRANSLATED
-                        cachedTranscript.isNotEmpty() -> SubtitleSourceType.AI_TRANSCRIBED
-                        else -> state.subtitleSource
-                    }
+                    resumedFromMs = if (shouldResume) saved.lastPositionMs else null
                 )
             }
 
@@ -479,7 +466,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearAiSubtitleCache(restartTranscribe: Boolean = false) {
-        val uri = _uiState.value.videoUri
         stopAiModes()
         synchronized(transcribedRanges) { transcribedRanges.clear() }
         synchronized(transcribingRanges) { transcribingRanges.clear() }
@@ -497,9 +483,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 subtitleSource = fallbackSource,
                 activeSubtitleText = ""
             )
-        }
-        if (uri.isNotBlank()) {
-            viewModelScope.launch { videoRepo.clearAiCache(uri) }
         }
         if (restartTranscribe) {
             toggleAiTranscribe()
@@ -710,7 +693,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleDirectTranslateTranscribe() {
-        _uiState.update { it.copy(isDirectTranslateTranscribe = !it.isDirectTranslateTranscribe) }
+        val wasActive = _uiState.value.isAiTranscribeActive
+        val nextDirect = !_uiState.value.isDirectTranslateTranscribe
+        if (!wasActive) {
+            _uiState.update { it.copy(isDirectTranslateTranscribe = nextDirect) }
+            return
+        }
+        stopAiModes()
+        synchronized(transcribedRanges) { transcribedRanges.clear() }
+        synchronized(transcribingRanges) { transcribingRanges.clear() }
+        val targetSource = if (nextDirect) {
+            SubtitleSourceType.AI_TRANSLATED
+        } else {
+            SubtitleSourceType.AI_TRANSCRIBED
+        }
+        _uiState.update {
+            it.copy(
+                isDirectTranslateTranscribe = nextDirect,
+                isAiTranscribeActive = true,
+                aiTranscribedCues = emptyList(),
+                aiTranslatedCues = emptyList(),
+                activeSubtitleText = "",
+                aiErrorMessage = null,
+                subtitleSource = targetSource
+            )
+        }
+        startAiChunkMonitor()
     }
 
     fun pauseAndPersistPlayback() {
@@ -783,6 +791,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         stopAiModes()
+        synchronized(transcribedRanges) { transcribedRanges.clear() }
+        synchronized(transcribingRanges) { transcribingRanges.clear() }
         val targetSource = if (_uiState.value.isDirectTranslateTranscribe) {
             SubtitleSourceType.AI_TRANSLATED
         } else {
@@ -791,6 +801,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 isAiTranscribeActive = true,
+                aiTranscribedCues = emptyList(),
+                aiTranslatedCues = emptyList(),
+                activeSubtitleText = "",
                 aiErrorMessage = null,
                 subtitleSource = targetSource
             )
@@ -1014,7 +1027,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         subtitleSource = SubtitleSourceType.AI_TRANSLATED
                     )
                 }
-                videoRepo.saveAiTranslation(_uiState.value.videoUri, merged)
             } else {
                 val merged = (_uiState.value.aiTranscribedCues + result.cues)
                     .distinctBy { "${it.startMs}_${it.text}" }
@@ -1026,7 +1038,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         subtitleSource = SubtitleSourceType.AI_TRANSCRIBED
                     )
                 }
-                videoRepo.saveAiTranscript(_uiState.value.videoUri, merged)
             }
             refreshActiveSubtitle()
             return true
@@ -1085,7 +1096,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         subtitleSource = SubtitleSourceType.AI_TRANSLATED
                     )
                 }
-                videoRepo.saveAiTranslation(_uiState.value.videoUri, result.cues)
                 refreshActiveSubtitle()
             } else {
                 _uiState.update {

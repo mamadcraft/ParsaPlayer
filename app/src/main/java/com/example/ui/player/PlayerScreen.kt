@@ -938,7 +938,7 @@ fun PlayerScreen(
             onSelectSource = viewModel::setSubtitleSource,
             onSelectEmbeddedTrack = viewModel::selectEmbeddedSubtitleTrack,
             onPickExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
-            onClearAiCache = { viewModel.clearAiSubtitleCache(restartTranscribe = false) },
+            onClearAiCache = { viewModel.clearAiSubtitleCache(restartTranscribe = true) },
             onUpdateStyle = onUpdateSubtitleStyle,
             onNudgeOffsetMs = viewModel::nudgeSubtitleOffset,
             onResetOffset = viewModel::resetSubtitleOffset,

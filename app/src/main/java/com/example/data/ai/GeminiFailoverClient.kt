@@ -124,9 +124,7 @@ class GeminiFailoverClient(
                     })
                     if (model !in noAudioTranscribeConfigModels) {
                         put("generationConfig", JSONObject().apply {
-                            put("audioTranscriptionConfig", JSONObject().apply {
-                                put("languageCodes", JSONArray())
-                            })
+                            put("audioTranscriptionConfig", JSONObject())
                         })
                     }
                 }
@@ -159,7 +157,11 @@ class GeminiFailoverClient(
             settings = settings,
             pcm16kBytes = pcm16kBytes,
             restPayloadBuilder = { model -> buildRestPayloadForModel(model) },
-            liveSystemInstruction = "You are a fast, accurate subtitle transcriber and translator.",
+            liveSystemInstruction = if (!directTranslateLanguage.isNullOrBlank()) {
+                "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage. Output only the translated dialogue."
+            } else {
+                "Listen to the audio and transcribe all spoken dialogue accurately in the original spoken language. Output only the spoken dialogue."
+            },
             liveUserPrompt = generalPrompt,
             liveResponseModality = "TEXT",
             liveTemperature = 0.15
@@ -171,28 +173,34 @@ class GeminiFailoverClient(
                 is TransportOutcome.LiveWs -> outcome.ws.text
             }
             val isSttOnlyModel = isDedicatedTranscribeModel(meta.modelUsed)
-            val prefix = if (!directTranslateLanguage.isNullOrBlank() && !isSttOnlyModel) "ai_tl" else "ai_tr"
+            val cameFromRawInputTranscript =
+                outcome is TransportOutcome.LiveWs && outcome.ws.cameFromInputTranscriptionOnly
+            val needsPostTranslation = !directTranslateLanguage.isNullOrBlank() &&
+                (isSttOnlyModel || cameFromRawInputTranscript)
+
+            val prefix = if (!directTranslateLanguage.isNullOrBlank() && !needsPostTranslation) "ai_tl" else "ai_tr"
             val rawCues = parseTimedCues(rawText, chunkStartMs, chunkDurationMs, prefix)
 
-            // Composed pipeline: when user selected a dedicated STT model (gemini-3.5-transcribe /
-            // gemini-3.5-transcribe-live) AND enabled 1-pass direct translation, translate the
-            // transcribed chunk cues immediately via a fast text translation model.
-            if (!directTranslateLanguage.isNullOrBlank() && isSttOnlyModel && rawCues.isNotEmpty()) {
+            // Composed pipeline: when user uses a dedicated STT model (gemini-3.5-transcribe /
+            // gemini-3.5-transcribe-live) OR a Live model whose output came only from inputTranscription
+            // AND 1-pass direct translation is enabled, translate immediately via the translation model
+            // and never silently swallow translation failures.
+            if (needsPostTranslation && rawCues.isNotEmpty()) {
                 val translatedRes = translateSingleBatchCues(
                     cues = rawCues,
                     targetLanguage = directTranslateLanguage,
                     settings = settings
                 )
-                if (translatedRes.isSuccess) {
-                    val (translatedCues, tlMeta) = translatedRes.getOrThrow()
-                    return@mapCatching TranscribeChunkResult(
-                        cues = translatedCues,
-                        meta = AiExecutionMeta(
-                            modelUsed = "${meta.modelUsed} → ${tlMeta.modelUsed}",
-                            keyLabelUsed = tlMeta.keyLabelUsed
-                        )
-                    )
+                val (translatedCues, tlMeta) = translatedRes.getOrElse { ex ->
+                    throw (ex as? Exception ?: IllegalStateException(ex.localizedMessage ?: "1-pass translation failed"))
                 }
+                return@mapCatching TranscribeChunkResult(
+                    cues = translatedCues,
+                    meta = AiExecutionMeta(
+                        modelUsed = "${meta.modelUsed} → ${tlMeta.modelUsed}",
+                        keyLabelUsed = tlMeta.keyLabelUsed
+                    )
+                )
             }
 
             TranscribeChunkResult(cues = rawCues, meta = meta)
@@ -282,9 +290,12 @@ class GeminiFailoverClient(
         }
 
         return executeRestWithFailover(AiTaskType.SUBTITLE_TRANSLATE, settings, payload)
-            .map { (jsonResponse, meta) ->
+            .mapCatching { (jsonResponse, meta) ->
                 val text = extractTextFromResponse(jsonResponse)
-                val map = parseTranslatedBatch(text)
+                val map = parseTranslatedBatch(text, cues.size)
+                if (map.isEmpty() && cues.isNotEmpty()) {
+                    throw IllegalStateException("مدل ترجمه (${meta.modelUsed}) خروجی معتبری برنگرداند.")
+                }
                 val translated = cues.mapIndexed { idx, original ->
                     original.copy(
                         id = "tr_${original.id}",
@@ -649,144 +660,185 @@ class GeminiFailoverClient(
         return sb.toString().trim()
     }
 
-    private fun parseTimedCues(
-        rawText: String,
-        chunkStartMs: Long,
-        chunkDurationMs: Long,
-        prefix: String
-    ): List<SubtitleCue> {
-        val cleaned = cleanJsonFence(rawText)
-        if (cleaned.isBlank()) return emptyList()
+    private class ApiCallException(val httpCode: Int, message: String) : Exception(message)
 
-        val arrayStart = cleaned.indexOf('[')
-        val arrayEnd = cleaned.lastIndexOf(']')
-        val jsonCandidate = if (arrayStart >= 0 && arrayEnd > arrayStart) {
-            cleaned.substring(arrayStart, arrayEnd + 1)
-        } else {
-            cleaned
-        }
+    internal companion object {
+        fun parseTimedCues(
+            rawText: String,
+            chunkStartMs: Long,
+            chunkDurationMs: Long,
+            prefix: String
+        ): List<SubtitleCue> {
+            val cleaned = cleanJsonFence(rawText)
+            if (cleaned.isBlank()) return emptyList()
 
-        val parsedJson = runCatching {
-            val array = JSONArray(jsonCandidate)
-            buildList {
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val sOff = obj.optLong("startOffsetMs", 0L).coerceIn(0L, chunkDurationMs)
-                    val eOff = obj.optLong("endOffsetMs", (sOff + 2500L).coerceAtMost(chunkDurationMs))
-                        .coerceIn(sOff + 200L, chunkDurationMs + 1000L)
-                    val text = obj.optString("text").trim()
-                    if (text.isNotEmpty()) {
-                        add(
-                            SubtitleCue(
-                                id = "${prefix}_${chunkStartMs}_$i",
-                                startMs = chunkStartMs + sOff,
-                                endMs = chunkStartMs + eOff,
-                                text = text
+            val arrayStart = cleaned.indexOf('[')
+            val arrayEnd = cleaned.lastIndexOf(']')
+            val jsonCandidate = if (arrayStart >= 0 && arrayEnd > arrayStart) {
+                cleaned.substring(arrayStart, arrayEnd + 1)
+            } else {
+                cleaned
+            }
+
+            val parsedJson = runCatching {
+                val array = JSONArray(jsonCandidate)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val obj = array.getJSONObject(i)
+                        val sOff = obj.optLong("startOffsetMs", 0L).coerceIn(0L, chunkDurationMs)
+                        val eOff = obj.optLong("endOffsetMs", (sOff + 2500L).coerceAtMost(chunkDurationMs))
+                            .coerceIn(sOff + 200L, chunkDurationMs + 1000L)
+                        val text = obj.optString("text").trim()
+                        if (text.isNotEmpty()) {
+                            add(
+                                SubtitleCue(
+                                    id = "${prefix}_${chunkStartMs}_$i",
+                                    startMs = chunkStartMs + sOff,
+                                    endMs = chunkStartMs + eOff,
+                                    text = text
+                                )
                             )
-                        )
+                        }
                     }
                 }
-            }
-        }.getOrNull()
+            }.getOrNull()
 
-        if (parsedJson != null) return parsedJson
+            if (parsedJson != null) return parsedJson
 
-        val regexObjects = Regex("""\{\s*"startOffsetMs"\s*:\s*(\d+)\s*,\s*"endOffsetMs"\s*:\s*(\d+)\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}""")
-            .findAll(cleaned)
-            .mapIndexedNotNull { idx, match ->
-                val sOff = match.groupValues[1].toLongOrNull()?.coerceIn(0L, chunkDurationMs) ?: 0L
-                val eOff = match.groupValues[2].toLongOrNull()?.coerceIn(sOff + 200L, chunkDurationMs + 1000L)
-                    ?: (sOff + 2500L).coerceAtMost(chunkDurationMs)
-                val txt = match.groupValues[3]
-                    .replace("\\\"", "\"")
-                    .replace("\\n", "\n")
-                    .trim()
-                if (txt.isNotEmpty()) {
+            val regexObjects = Regex("""\{\s*"startOffsetMs"\s*:\s*(\d+)\s*,\s*"endOffsetMs"\s*:\s*(\d+)\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}""")
+                .findAll(cleaned)
+                .mapIndexedNotNull { idx, match ->
+                    val sOff = match.groupValues[1].toLongOrNull()?.coerceIn(0L, chunkDurationMs) ?: 0L
+                    val eOff = match.groupValues[2].toLongOrNull()?.coerceIn(sOff + 200L, chunkDurationMs + 1000L)
+                        ?: (sOff + 2500L).coerceAtMost(chunkDurationMs)
+                    val txt = match.groupValues[3]
+                        .replace("\\\"", "\"")
+                        .replace("\\n", "\n")
+                        .trim()
+                    if (txt.isNotEmpty()) {
+                        SubtitleCue(
+                            id = "${prefix}_${chunkStartMs}_$idx",
+                            startMs = chunkStartMs + sOff,
+                            endMs = chunkStartMs + eOff,
+                            text = txt
+                        )
+                    } else null
+                }
+                .toList()
+            if (regexObjects.isNotEmpty()) return regexObjects
+
+            val stripped = cleaned.replace("[", "").replace("]", "").trim()
+            if (stripped.isBlank()) return emptyList()
+            return splitPlainTextIntoTimedCues(stripped, chunkStartMs, chunkDurationMs, prefix)
+        }
+
+        private fun splitPlainTextIntoTimedCues(
+            text: String,
+            chunkStartMs: Long,
+            chunkDurationMs: Long,
+            prefix: String
+        ): List<SubtitleCue> {
+            val sentences = text.split(Regex("(?<=[.!?؟،\\n])\\s+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(text.trim()) }
+                .filter { it.isNotEmpty() }
+            if (sentences.isEmpty()) return emptyList()
+
+            val totalChars = sentences.sumOf { it.length }.coerceAtLeast(1)
+            val result = mutableListOf<SubtitleCue>()
+            var cursorMs = chunkStartMs
+            val endLimitMs = chunkStartMs + chunkDurationMs
+
+            sentences.forEachIndexed { idx, line ->
+                val sliceMs = if (idx == sentences.lastIndex) {
+                    (endLimitMs - cursorMs).coerceAtLeast(900L)
+                } else {
+                    ((chunkDurationMs * line.length.toLong()) / totalChars).coerceAtLeast(1100L)
+                }
+                val cueEnd = (cursorMs + sliceMs).coerceAtMost(endLimitMs + 600L)
+                result.add(
                     SubtitleCue(
                         id = "${prefix}_${chunkStartMs}_$idx",
-                        startMs = chunkStartMs + sOff,
-                        endMs = chunkStartMs + eOff,
-                        text = txt
+                        startMs = cursorMs,
+                        endMs = cueEnd,
+                        text = line
                     )
-                } else null
-            }
-            .toList()
-        if (regexObjects.isNotEmpty()) return regexObjects
-
-        val stripped = cleaned.replace("[", "").replace("]", "").trim()
-        if (stripped.isBlank()) return emptyList()
-        return splitPlainTextIntoTimedCues(stripped, chunkStartMs, chunkDurationMs, prefix)
-    }
-
-    private fun splitPlainTextIntoTimedCues(
-        text: String,
-        chunkStartMs: Long,
-        chunkDurationMs: Long,
-        prefix: String
-    ): List<SubtitleCue> {
-        val sentences = text.split(Regex("(?<=[.!?؟،\\n])\\s+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf(text.trim()) }
-            .filter { it.isNotEmpty() }
-        if (sentences.isEmpty()) return emptyList()
-
-        val totalChars = sentences.sumOf { it.length }.coerceAtLeast(1)
-        val result = mutableListOf<SubtitleCue>()
-        var cursorMs = chunkStartMs
-        val endLimitMs = chunkStartMs + chunkDurationMs
-
-        sentences.forEachIndexed { idx, line ->
-            val sliceMs = if (idx == sentences.lastIndex) {
-                (endLimitMs - cursorMs).coerceAtLeast(900L)
-            } else {
-                ((chunkDurationMs * line.length.toLong()) / totalChars).coerceAtLeast(1100L)
-            }
-            val cueEnd = (cursorMs + sliceMs).coerceAtMost(endLimitMs + 600L)
-            result.add(
-                SubtitleCue(
-                    id = "${prefix}_${chunkStartMs}_$idx",
-                    startMs = cursorMs,
-                    endMs = cueEnd,
-                    text = line
                 )
-            )
-            cursorMs = cueEnd
+                cursorMs = cueEnd
+            }
+            return result
         }
-        return result
-    }
 
-    private fun parseTranslatedBatch(rawText: String): Map<Int, String> {
-        val cleaned = cleanJsonFence(rawText)
-        val arrayStart = cleaned.indexOf('[')
-        val arrayEnd = cleaned.lastIndexOf(']')
-        val jsonCandidate = if (arrayStart >= 0 && arrayEnd > arrayStart) {
-            cleaned.substring(arrayStart, arrayEnd + 1)
-        } else {
-            cleaned
-        }
-        return runCatching {
-            val array = JSONArray(jsonCandidate)
-            buildMap {
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val idx = obj.optInt("index", i)
-                    val text = obj.optString("text").trim()
-                    if (text.isNotEmpty()) {
-                        put(idx, text)
+        fun parseTranslatedBatch(rawText: String, expectedCount: Int = 0): Map<Int, String> {
+            val cleaned = cleanJsonFence(rawText)
+            if (cleaned.isBlank()) return emptyMap()
+
+            val arrayStart = cleaned.indexOf('[')
+            val arrayEnd = cleaned.lastIndexOf(']')
+            val arrayFromObject = if (arrayStart < 0 && cleaned.startsWith("{")) {
+                runCatching {
+                    val obj = JSONObject(cleaned)
+                    val keys = obj.keys()
+                    var found: JSONArray? = null
+                    while (keys.hasNext()) {
+                        val arr = obj.optJSONArray(keys.next())
+                        if (arr != null) {
+                            found = arr
+                            break
+                        }
+                    }
+                    found
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            val parsedArray = arrayFromObject ?: runCatching {
+                val jsonCandidate = if (arrayStart >= 0 && arrayEnd > arrayStart) {
+                    cleaned.substring(arrayStart, arrayEnd + 1)
+                } else {
+                    cleaned
+                }
+                JSONArray(jsonCandidate)
+            }.getOrNull()
+
+            if (parsedArray != null) {
+                val map = buildMap {
+                    for (i in 0 until parsedArray.length()) {
+                        val obj = parsedArray.optJSONObject(i) ?: continue
+                        val idx = obj.optInt("index", i)
+                        val text = obj.optString("text").trim()
+                        if (text.isNotEmpty()) {
+                            put(idx, text)
+                        }
                     }
                 }
+                if (map.isNotEmpty()) return map
             }
-        }.getOrDefault(emptyMap())
-    }
 
-    private fun cleanJsonFence(raw: String): String {
-        return raw.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-    }
+            val regexMap = Regex("""\{\s*"index"\s*:\s*(\d+)\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}""")
+                .findAll(cleaned)
+                .mapNotNull { m ->
+                    val idx = m.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                    val txt = m.groupValues[2].replace("\\\"", "\"").replace("\\n", "\n").trim()
+                    if (txt.isNotEmpty()) idx to txt else null
+                }
+                .toMap()
+            if (regexMap.isNotEmpty()) return regexMap
 
-    private class ApiCallException(val httpCode: Int, message: String) : Exception(message)
+            if (expectedCount == 1 && !cleaned.startsWith("{") && !cleaned.startsWith("[")) {
+                return mapOf(0 to cleaned)
+            }
+            return emptyMap()
+        }
+
+        private fun cleanJsonFence(raw: String): String {
+            return raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+        }
+    }
 }
