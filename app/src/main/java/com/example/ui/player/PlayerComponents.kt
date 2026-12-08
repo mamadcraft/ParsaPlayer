@@ -136,12 +136,16 @@ fun OppositeSideVerticalHud(
 
         Column(
             modifier = Modifier
-                .shadow(12.dp, RoundedCornerShape(24.dp))
+                .shadow(12.dp, RoundedCornerShape(24.dp), ambientColor = accentColor.copy(alpha = 0.25f))
                 .clip(RoundedCornerShape(24.dp))
                 .background(
-                    Brush.verticalGradient(listOf(Color(0xDD1A2234), Color(0xDD0B101B)))
+                    Brush.verticalGradient(listOf(Color(0x661C2940), Color(0x4D0A101C)))
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f))),
+                    RoundedCornerShape(24.dp)
+                )
                 .padding(horizontal = 14.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -209,9 +213,13 @@ fun HorizontalSeekPreviewHud(
                 .shadow(14.dp, RoundedCornerShape(20.dp))
                 .clip(RoundedCornerShape(20.dp))
                 .background(
-                    Brush.verticalGradient(listOf(Color(0xE01A2234), Color(0xE00B101B)))
+                    Brush.verticalGradient(listOf(Color(0x6E1B273C), Color(0x52090F1B)))
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(20.dp))
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.10f))),
+                    RoundedCornerShape(20.dp)
+                )
                 .padding(horizontal = 22.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -261,14 +269,19 @@ fun AiChunkLoadingOverlay(
     ) {
         Row(
             modifier = Modifier
-                .shadow(14.dp, RoundedCornerShape(22.dp))
+                .shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f))
                 .clip(RoundedCornerShape(22.dp))
                 .background(
-                    Brush.linearGradient(listOf(Color(0xEB182133), Color(0xEB0B101A)))
+                    Brush.linearGradient(listOf(Color(0x731C283F), Color(0x590B111E)))
                 )
                 .border(
                     1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.38f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        )
+                    ),
                     RoundedCornerShape(22.dp)
                 )
                 .padding(horizontal = 18.dp, vertical = 12.dp),
@@ -328,9 +341,13 @@ fun ResumePlaybackToast(
                 .shadow(12.dp, CircleShape)
                 .clip(CircleShape)
                 .background(
-                    Brush.horizontalGradient(listOf(Color(0xE6182235), Color(0xE60D1420)))
+                    Brush.horizontalGradient(listOf(Color(0x6E1B273D), Color(0x540B111E)))
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                .border(
+                    1.dp,
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.10f))),
+                    CircleShape
+                )
                 .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)

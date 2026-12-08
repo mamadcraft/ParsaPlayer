@@ -1,4 +1,4 @@
-name: Build and Release ParsaPlayer v1.0.1
+name: Build and Release ParsaPlayer v1.0.2
 
 on:
   push:
@@ -60,15 +60,15 @@ jobs:
 
       - name: Rename Release APK
         run: |
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/ParsaPlayer-v1.0.1.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/ParsaPlayer-v1.0.2.apk
 
-      - name: Publish Directly to GitHub Release 1.0.1 (No Workflow Artifacts)
+      - name: Publish Directly to GitHub Release 1.0.2 (No Workflow Artifacts)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: ParsaPlayer 1.0.1
+          tag_name: v1.0.2
+          name: ParsaPlayer 1.0.2
           body: |
-            ParsaPlayer v1.0.1 Release
+            ParsaPlayer v1.0.2 Release
           draft: false
           prerelease: false
-          files: app/build/outputs/apk/release/ParsaPlayer-v1.0.1.apk
+          files: app/build/outputs/apk/release/ParsaPlayer-v1.0.2.apk

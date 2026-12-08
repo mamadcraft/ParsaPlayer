@@ -116,11 +116,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val embeddedCueHistory = mutableListOf<TimedEmbeddedCue>()
     private var currentLiveEmbeddedText = ""
 
-    private val transcribedChunkStarts = mutableSetOf<Long>()
-    private val transcribingInFlight = mutableSetOf<Long>()
-    private val dubbedChunkStarts = mutableSetOf<Long>()
-    private val dubbingInFlight = mutableSetOf<Long>()
-    private val dubbedAudioBytesMap = mutableMapOf<Long, ByteArray>()
+    private data class DubAudioSegment(
+        val startMs: Long,
+        val endMs: Long,
+        val wavBytes: ByteArray
+    )
+
+    private val transcribedRanges = mutableListOf<LongRange>()
+    private val transcribingRanges = mutableListOf<LongRange>()
+    private val dubbedRanges = mutableListOf<LongRange>()
+    private val dubbingRanges = mutableListOf<LongRange>()
+    private val dubbedAudioSegments = mutableListOf<DubAudioSegment>()
     private var aiWorkerJob: Job? = null
     private var progressSaverJob: Job? = null
 
@@ -249,11 +255,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         stopAiModes()
         embeddedCueHistory.clear()
-        transcribedChunkStarts.clear()
-        transcribingInFlight.clear()
-        dubbedChunkStarts.clear()
-        dubbingInFlight.clear()
-        dubbedAudioBytesMap.clear()
+        transcribedRanges.clear()
+        transcribingRanges.clear()
+        dubbedRanges.clear()
+        dubbingRanges.clear()
+        dubbedAudioSegments.clear()
 
         _uiState.update {
             PlayerUiState(
@@ -273,10 +279,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val cachedTranscript = videoRepo.decodeCues(saved?.aiTranscriptJson)
             val cachedTranslation = videoRepo.decodeCues(saved?.aiTranslatedJson)
 
-            // Mark cached chunks so we don't re-transcribe already saved segments unless user clears cache
-            val chunkMs = (_settings.value.aiChunkDurationSec * 1000L).coerceAtLeast(10_000L)
-            cachedTranscript.forEach { cue ->
-                transcribedChunkStarts.add((cue.startMs / chunkMs) * chunkMs)
+            // Reconstruct actual covered intervals from cached cues without snapping to 00:00 grid
+            cachedTranscript.sortedBy { it.startMs }.forEach { cue ->
+                mergeRange(transcribedRanges, cue.startMs..(cue.endMs + 2500L), mergeGapMs = 6500L)
             }
 
             val shouldResume = saved != null &&
@@ -335,11 +340,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
                 val state = _uiState.value
                 if (state.isAiLiveDubActive && !state.isAiPausedForLoading) {
-                    val dubChunkMs = 15_000L
-                    val chunkStart = (pos / dubChunkMs) * dubChunkMs
-                    val audioBytes = dubbedAudioBytesMap[chunkStart]
-                    if (audioBytes != null) {
-                        dubbingEngine.playGeminiAudioChunk(chunkStart, audioBytes)
+                    val segment = synchronized(dubbedAudioSegments) {
+                        dubbedAudioSegments.firstOrNull { pos in it.startMs until it.endMs }
+                    }
+                    if (segment != null) {
+                        dubbingEngine.playGeminiAudioChunk(segment.startMs, segment.wavBytes)
                     } else {
                         val activeDubCue = findActiveCue(state.dubbedCues, pos, 0L)
                         dubbingEngine.syncCueSpeech(activeDubCue, exoPlayer.isPlaying)
@@ -480,8 +485,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun clearAiSubtitleCache(restartTranscribe: Boolean = false) {
         val uri = _uiState.value.videoUri
         stopAiModes()
-        transcribedChunkStarts.clear()
-        transcribingInFlight.clear()
+        synchronized(transcribedRanges) { transcribedRanges.clear() }
+        synchronized(transcribingRanges) { transcribingRanges.clear() }
         _uiState.update { state ->
             val fallbackSource = if (state.subtitleSource == SubtitleSourceType.AI_TRANSCRIBED ||
                 state.subtitleSource == SubtitleSourceType.AI_TRANSLATED
@@ -730,9 +735,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         stopAiModes()
         // Always dub fresh per session without persisting dubbing audio/cues
-        dubbedChunkStarts.clear()
-        dubbingInFlight.clear()
-        dubbedAudioBytesMap.clear()
+        synchronized(dubbedRanges) { dubbedRanges.clear() }
+        synchronized(dubbingRanges) { dubbingRanges.clear() }
+        synchronized(dubbedAudioSegments) { dubbedAudioSegments.clear() }
         _uiState.update {
             it.copy(
                 isAiLiveDubActive = true,
@@ -767,14 +772,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (uriStr.isBlank()) break
                 val dur = state.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val currentChunkStart = (pos / chunkMs) * chunkMs
-                val completedSet = if (isDubbing) dubbedChunkStarts else transcribedChunkStarts
-                val inFlightSet = if (isDubbing) dubbingInFlight else transcribingInFlight
+                val completedList = if (isDubbing) dubbedRanges else transcribedRanges
+                val inFlightList = if (isDubbing) dubbingRanges else transcribingRanges
 
-                if (currentChunkStart !in completedSet) {
+                val activeRange = synchronized(completedList) {
+                    completedList.firstOrNull { pos in it.first until it.last }
+                }
+
+                if (activeRange == null) {
+                    // Start directly at exact current position `pos` (never snap backward to 00:00)
+                    val chunkStart = pos
+                    val chunkEnd = computeNextChunkEnd(chunkStart, chunkMs, completedList, dur)
+                    val chunkDuration = (chunkEnd - chunkStart).coerceAtLeast(1_500L)
+
                     exoPlayer.pause()
-                    val t1 = formatTime(currentChunkStart)
-                    val t2 = formatTime(currentChunkStart + chunkMs)
+                    val t1 = formatTime(chunkStart)
+                    val t2 = formatTime(chunkStart + chunkDuration)
                     _uiState.update {
                         it.copy(
                             isAiPausedForLoading = true,
@@ -787,7 +800,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
 
-                    val success = processChunk(Uri.parse(uriStr), currentChunkStart, chunkMs, isDubbing)
+                    val success = processChunk(Uri.parse(uriStr), chunkStart, chunkDuration, isDubbing)
                     if (!success) {
                         stopAiModes()
                         break
@@ -800,20 +813,61 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     exoPlayer.play()
                 } else {
-                    val nextChunkStart = currentChunkStart + chunkMs
-                    val progressInChunk = pos - currentChunkStart
-                    if (nextChunkStart < dur &&
-                        progressInChunk >= (chunkMs * 0.40).toLong() &&
-                        nextChunkStart !in completedSet &&
-                        nextChunkStart !in inFlightSet
+                    val nextStart = activeRange.last
+                    val remainingInRange = activeRange.last - pos
+                    val alreadyCompleted = synchronized(completedList) {
+                        completedList.any { nextStart in it.first until it.last }
+                    }
+                    val alreadyInFlight = synchronized(inFlightList) {
+                        inFlightList.any { nextStart in it.first until it.last }
+                    }
+                    if (nextStart < dur &&
+                        remainingInRange <= (chunkMs * 0.50).toLong() &&
+                        !alreadyCompleted &&
+                        !alreadyInFlight
                     ) {
+                        val nextEnd = computeNextChunkEnd(nextStart, chunkMs, completedList, dur)
+                        val nextDur = (nextEnd - nextStart).coerceAtLeast(1_500L)
                         launch {
-                            processChunk(Uri.parse(uriStr), nextChunkStart, chunkMs, isDubbing)
+                            processChunk(Uri.parse(uriStr), nextStart, nextDur, isDubbing)
                         }
                     }
                 }
                 delay(400L)
             }
+        }
+    }
+
+    private fun computeNextChunkEnd(
+        startMs: Long,
+        chunkMs: Long,
+        completed: List<LongRange>,
+        durationMs: Long
+    ): Long {
+        val nextCoveredStart = synchronized(completed) {
+            completed.mapNotNull { r -> if (r.first > startMs) r.first else null }.minOrNull()
+        } ?: Long.MAX_VALUE
+        val rawEnd = minOf(startMs + chunkMs, nextCoveredStart, durationMs)
+        return rawEnd.coerceAtLeast((startMs + 1_500L).coerceAtMost(durationMs))
+    }
+
+    private fun mergeRange(ranges: MutableList<LongRange>, newRange: LongRange, mergeGapMs: Long = 500L) {
+        synchronized(ranges) {
+            val sorted = buildList<LongRange> {
+                addAll(ranges)
+                add(newRange)
+            }.sortedBy { it.first }
+            val result = mutableListOf<LongRange>()
+            for (r in sorted) {
+                val last = result.lastOrNull()
+                if (last != null && r.first <= last.last + mergeGapMs) {
+                    result[result.lastIndex] = last.first..maxOf(last.last, r.last)
+                } else {
+                    result.add(r)
+                }
+            }
+            ranges.clear()
+            ranges.addAll(result)
         }
     }
 
@@ -823,10 +877,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         chunkDurationMs: Long,
         isDubbing: Boolean
     ): Boolean {
-        val completedSet = if (isDubbing) dubbedChunkStarts else transcribedChunkStarts
-        val inFlightSet = if (isDubbing) dubbingInFlight else transcribingInFlight
-        if (chunkStartMs in completedSet || chunkStartMs in inFlightSet) return true
-        inFlightSet.add(chunkStartMs)
+        val completedList = if (isDubbing) dubbedRanges else transcribedRanges
+        val inFlightList = if (isDubbing) dubbingRanges else transcribingRanges
+        val targetRange = chunkStartMs..(chunkStartMs + chunkDurationMs)
+
+        val skip = synchronized(completedList) {
+            completedList.any { chunkStartMs in it.first until it.last }
+        } || synchronized(inFlightList) {
+            inFlightList.any { chunkStartMs in it.first until it.last }
+        }
+        if (skip) return true
+
+        synchronized(inFlightList) { inFlightList.add(targetRange) }
 
         try {
             val wavRes = AudioChunkExtractor.extractWavChunk(appContext, uri, chunkStartMs, chunkDurationMs)
@@ -848,7 +910,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     return false
                 }
                 val result = res.getOrThrow()
-                completedSet.add(chunkStartMs)
+                mergeRange(completedList, targetRange)
                 val merged = (_uiState.value.aiTranscribedCues + result.cues)
                     .distinctBy { "${it.startMs}_${it.text}" }
                     .sortedBy { it.startMs }
@@ -877,9 +939,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     return false
                 }
                 val result = res.getOrThrow()
-                completedSet.add(chunkStartMs)
+                mergeRange(completedList, targetRange)
                 if (result.dubbedAudioWav != null) {
-                    dubbedAudioBytesMap[chunkStartMs] = result.dubbedAudioWav
+                    synchronized(dubbedAudioSegments) {
+                        dubbedAudioSegments.add(
+                            DubAudioSegment(
+                                startMs = chunkStartMs,
+                                endMs = chunkStartMs + chunkDurationMs,
+                                wavBytes = result.dubbedAudioWav
+                            )
+                        )
+                    }
                 }
                 val mergedDubCues = (_uiState.value.dubbedCues + result.cues)
                     .distinctBy { "${it.startMs}_${it.text}" }
@@ -893,7 +963,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 return true
             }
         } finally {
-            inFlightSet.remove(chunkStartMs)
+            synchronized(inFlightList) { inFlightList.remove(targetRange) }
         }
     }
 
@@ -917,6 +987,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -924,7 +996,22 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     aiErrorMessage = null
                 )
             }
-            val res = geminiClient.translateSubtitlesColloquial(sourceCues, targetLanguage, _settings.value)
+            val res = geminiClient.translateSubtitlesColloquial(
+                cues = sourceCues,
+                targetLanguage = targetLanguage,
+                settings = _settings.value,
+                startFromPositionMs = startPosMs,
+                onPartialTranslated = { partialCues, meta ->
+                    _uiState.update {
+                        it.copy(
+                            aiTranslatedCues = partialCues,
+                            aiLastMeta = meta,
+                            subtitleSource = SubtitleSourceType.AI_TRANSLATED
+                        )
+                    }
+                    refreshActiveSubtitle()
+                }
+            )
             if (res.isSuccess) {
                 val result = res.getOrThrow()
                 _uiState.update {

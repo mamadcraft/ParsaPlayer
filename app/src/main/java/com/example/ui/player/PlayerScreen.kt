@@ -34,11 +34,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -49,17 +51,14 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -97,8 +96,11 @@ import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import com.example.data.model.AspectRatioMode
 import com.example.data.model.SubtitleStyleConfig
+import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidGlassPill
 import com.example.ui.components.NeumorphicIconOrb
+import com.example.ui.components.SlimGlassSlider
+import com.example.ui.components.SlimVideoSeekBar
 import com.example.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -433,9 +435,10 @@ fun PlayerScreen(
                     .align(Alignment.Center)
                     .padding(bottom = 110.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xCC0D131F)
+                LiquidGlassCard(
+                    cornerRadius = 99.dp,
+                    elevation = 8.dp,
+                    translucentDarkOverlay = true
                 ) {
                     Text(
                         text = doubleTapFeedbackText.orEmpty(),
@@ -496,20 +499,21 @@ fun PlayerScreen(
                 )
             }
 
-            // 9. Full Player Controls (Top, Center, Bottom)
+            // 9. Full Player Controls (hidden gracefully when partial panels are open so video stays unobstructed)
+            val anyPanelOpen = showSubtitleSheet || showAudioSpeedSheet || showAiSheet
             AnimatedVisibility(
-                visible = uiState.isControlsVisible && !uiState.isLocked,
+                visible = uiState.isControlsVisible && !uiState.isLocked && !anyPanelOpen,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Top Liquid Glass Bar
+                    // Top Translucent Glass Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
                             .background(
-                                Brush.verticalGradient(listOf(Color(0xD905080F), Color.Transparent))
+                                Brush.verticalGradient(listOf(Color(0x7005080F), Color.Transparent))
                             )
                             .statusBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -570,8 +574,8 @@ fun PlayerScreen(
                                 modifier = Modifier.testTag("open_subtitles_button")
                             )
                             NeumorphicIconOrb(
-                                icon = Icons.Rounded.GraphicEq,
-                                contentDescription = strings.audioAndSpeedTitle,
+                                icon = Icons.Rounded.Audiotrack,
+                                contentDescription = strings.audioTracks,
                                 onClick = { showAudioSpeedSheet = true },
                                 size = 40.dp,
                                 iconSize = 20.dp,
@@ -627,9 +631,10 @@ fun PlayerScreen(
                             AspectRatioMode.RATIO_16_9 -> "16:9"
                             AspectRatioMode.RATIO_4_3 -> "4:3"
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xAA0D131F),
+                        LiquidGlassCard(
+                            cornerRadius = 99.dp,
+                            elevation = 6.dp,
+                            translucentDarkOverlay = true,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
@@ -684,13 +689,13 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Bottom Glass Control Deck
+                    // Bottom Translucent Glass Control Deck
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
                             .background(
-                                Brush.verticalGradient(listOf(Color.Transparent, Color(0xE605080F)))
+                                Brush.verticalGradient(listOf(Color.Transparent, Color(0x8A05080F)))
                             )
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -701,8 +706,8 @@ fun PlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xB80F172A))
-                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                                    .background(Color(0x52121B2E))
+                                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -721,10 +726,11 @@ fun PlayerScreen(
                                         tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                Slider(
+                                SlimGlassSlider(
                                     value = uiState.volumePercent.toFloat(),
                                     onValueChange = { viewModel.setVolumePercent(it.toInt()) },
                                     valueRange = 0f..200f,
+                                    activeColor = if (uiState.volumePercent > 100) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
@@ -750,16 +756,11 @@ fun PlayerScreen(
                                 softWrap = false
                             )
 
-                            val safeDuration = uiState.durationMs.coerceAtLeast(1L).toFloat()
-                            Slider(
-                                value = uiState.currentPositionMs.toFloat().coerceIn(0f, safeDuration),
-                                onValueChange = { viewModel.seekTo(it.toLong()) },
-                                valueRange = 0f..safeDuration,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                                ),
+                            SlimVideoSeekBar(
+                                valueMs = uiState.currentPositionMs,
+                                durationMs = uiState.durationMs,
+                                bufferedMs = uiState.bufferedPositionMs,
+                                onSeek = { viewModel.seekTo(it) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("player_seek_slider")
@@ -788,16 +789,41 @@ fun PlayerScreen(
                                 darkOverlay = true
                             )
 
-                            listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                                val selected = abs(uiState.playbackSpeed - spd) < 0.05f
-                                LiquidGlassPill(
-                                    text = "${spd}x",
-                                    onClick = { viewModel.setPlaybackSpeed(spd) },
-                                    isActive = selected,
-                                    darkOverlay = true,
-                                    modifier = Modifier.testTag("speed_chip_${spd}")
-                                )
+                            val speedPresets = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                            val speedText = if (uiState.playbackSpeed % 1.0f == 0f) {
+                                "${uiState.playbackSpeed.toInt()}.0x"
+                            } else {
+                                "${String.format("%.2f", uiState.playbackSpeed).trimEnd('0').trimEnd('.')}x"
                             }
+                            LiquidGlassPill(
+                                text = speedText,
+                                icon = Icons.Rounded.Speed,
+                                onClick = {
+                                    val curIdx = speedPresets.indexOfFirst { abs(it - uiState.playbackSpeed) < 0.05f }
+                                    val nextSpeed = if (curIdx >= 0) {
+                                        speedPresets[(curIdx + 1) % speedPresets.size]
+                                    } else {
+                                        speedPresets.firstOrNull { it > uiState.playbackSpeed } ?: 1.0f
+                                    }
+                                    viewModel.setPlaybackSpeed(nextSpeed)
+                                },
+                                isActive = abs(uiState.playbackSpeed - 1.0f) >= 0.05f,
+                                darkOverlay = true,
+                                modifier = Modifier.testTag("speed_cycle_button")
+                            )
+
+                            LiquidGlassPill(
+                                text = if (uiState.audioTracks.size > 1) {
+                                    "${strings.audioTracks} (${uiState.audioTracks.size})"
+                                } else {
+                                    strings.audioTracks
+                                },
+                                icon = Icons.Rounded.Audiotrack,
+                                onClick = { showAudioSpeedSheet = true },
+                                isActive = showAudioSpeedSheet,
+                                darkOverlay = true,
+                                modifier = Modifier.testTag("audio_tracks_pill")
+                            )
 
                             LiquidGlassPill(
                                 text = strings.transcribeShort,
@@ -821,70 +847,114 @@ fun PlayerScreen(
         }
     }
 
-    // Bottom Sheets inherit user language layout direction
+    // Non-blocking Translucent Glass Partial Panels & Notice Popup
     CompositionLocalProvider(LocalLayoutDirection provides uiLayoutDirection) {
-        if (showSubtitleSheet) {
-            SubtitleSettingsSheet(
-                uiState = uiState,
-                subtitleStyle = settings.subtitleStyle,
-                onDismiss = { showSubtitleSheet = false },
-                onSelectSource = viewModel::setSubtitleSource,
-                onSelectEmbeddedTrack = viewModel::selectEmbeddedSubtitleTrack,
-                onPickExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
-                onClearAiCache = { viewModel.clearAiSubtitleCache(restartTranscribe = false) },
-                onUpdateStyle = onUpdateSubtitleStyle,
-                onNudgeOffsetMs = viewModel::nudgeSubtitleOffset,
-                onResetOffset = viewModel::resetSubtitleOffset,
-                onTapSyncSawSub = viewModel::markTapSyncSawSubtitle,
-                onTapSyncHeardSpeech = viewModel::markTapSyncHeardSpeech
-            )
-        }
+        SubtitleSettingsSheet(
+            visible = showSubtitleSheet,
+            uiState = uiState,
+            subtitleStyle = settings.subtitleStyle,
+            onDismiss = { showSubtitleSheet = false },
+            onSelectSource = viewModel::setSubtitleSource,
+            onSelectEmbeddedTrack = viewModel::selectEmbeddedSubtitleTrack,
+            onPickExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+            onClearAiCache = { viewModel.clearAiSubtitleCache(restartTranscribe = false) },
+            onUpdateStyle = onUpdateSubtitleStyle,
+            onNudgeOffsetMs = viewModel::nudgeSubtitleOffset,
+            onResetOffset = viewModel::resetSubtitleOffset,
+            onTapSyncSawSub = viewModel::markTapSyncSawSubtitle,
+            onTapSyncHeardSpeech = viewModel::markTapSyncHeardSpeech
+        )
 
-        if (showAudioSpeedSheet) {
-            AudioAndSpeedSheet(
-                uiState = uiState,
-                onDismiss = { showAudioSpeedSheet = false },
-                onVolumePercentChange = viewModel::setVolumePercent,
-                onToggleMute = viewModel::toggleMute,
-                onSelectAudioTrack = viewModel::selectAudioTrack,
-                onSpeedChange = viewModel::setPlaybackSpeed
-            )
-        }
+        AudioAndSpeedSheet(
+            visible = showAudioSpeedSheet,
+            uiState = uiState,
+            onDismiss = { showAudioSpeedSheet = false },
+            onVolumePercentChange = viewModel::setVolumePercent,
+            onToggleMute = viewModel::toggleMute,
+            onSelectAudioTrack = viewModel::selectAudioTrack,
+            onSpeedChange = viewModel::setPlaybackSpeed
+        )
 
-        if (showAiSheet) {
-            AiControlsSheet(
-                uiState = uiState,
-                settings = settings,
-                onDismiss = { showAiSheet = false },
-                onToggleTranscribe = viewModel::toggleAiTranscribe,
-                onToggleLiveDub = viewModel::toggleAiLiveDub,
-                onTranslateColloquial = { lang -> viewModel.translateTranscriptColloquial(lang) },
-                onOpenSettings = onOpenSettings
-            )
-        }
+        AiControlsSheet(
+            visible = showAiSheet,
+            uiState = uiState,
+            settings = settings,
+            onDismiss = { showAiSheet = false },
+            onToggleTranscribe = viewModel::toggleAiTranscribe,
+            onToggleLiveDub = viewModel::toggleAiLiveDub,
+            onTranslateColloquial = { lang -> viewModel.translateTranscriptColloquial(lang) },
+            onOpenSettings = onOpenSettings
+        )
 
         val activeError = uiState.aiErrorMessage ?: uiState.playerError
         if (activeError != null) {
-            AlertDialog(
-                onDismissRequest = { viewModel.clearAiError() },
-                title = { Text(strings.attention) },
-                text = { Text(activeError) },
-                confirmButton = {
-                    TextButton(onClick = { viewModel.clearAiError() }) {
-                        Text(strings.ok, maxLines = 1, softWrap = false)
-                    }
-                },
-                dismissButton = {
-                    if (uiState.aiErrorMessage != null) {
-                        TextButton(onClick = {
-                            viewModel.clearAiError()
-                            onOpenSettings()
-                        }) {
-                            Text(strings.goToSettings, maxLines = 1, softWrap = false)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                LiquidGlassCard(
+                    cornerRadius = 24.dp,
+                    elevation = 16.dp,
+                    translucentDarkOverlay = true,
+                    modifier = Modifier.widthIn(max = 420.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = strings.attention,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+
+                        Text(
+                            text = activeError,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                color = Color(0xFFE2E8F0)
+                            )
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (uiState.aiErrorMessage != null) {
+                                LiquidGlassPill(
+                                    text = strings.goToSettings,
+                                    onClick = {
+                                        viewModel.clearAiError()
+                                        onOpenSettings()
+                                    },
+                                    darkOverlay = true
+                                )
+                                Box(Modifier.size(8.dp))
+                            }
+                            LiquidGlassPill(
+                                text = strings.ok,
+                                onClick = { viewModel.clearAiError() },
+                                isActive = true,
+                                darkOverlay = true
+                            )
                         }
                     }
                 }
-            )
+            }
         }
     }
 }

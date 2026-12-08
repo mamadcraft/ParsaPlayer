@@ -14,6 +14,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class AiExecutionMeta(
@@ -37,6 +38,11 @@ data class TranslateSubtitlesResult(
     val meta: AiExecutionMeta
 )
 
+enum class ModelTransport {
+    REST_GENERATE,
+    LIVE_WEBSOCKET
+}
+
 class GeminiFailoverClient(
     private val onKeyStatusChanged: (keyId: String, status: KeyHealthStatus, error: String?) -> Unit
 ) {
@@ -46,6 +52,8 @@ class GeminiFailoverClient(
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    private val liveWsClient = GeminiLiveWebSocketClient(client)
+    private val modelTransportCache = ConcurrentHashMap<String, ModelTransport>()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private var lastWorkingKeyIndex = 0
 
@@ -61,8 +69,8 @@ class GeminiFailoverClient(
                         })
                     })
                 }
-                val raw = executeRequest(apiKey.trim(), model.trim(), payload)
-                extractTextFromResponse(raw).ifBlank { "متصل شد" }
+                val raw = executeRestRequest(apiKey.trim(), model.trim(), payload)
+                extractTextFromResponse(raw).ifBlank { "OK" }
             }
         }
 
@@ -74,7 +82,7 @@ class GeminiFailoverClient(
     ): Result<TranscribeChunkResult> = withContext(Dispatchers.IO) {
         val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
         val prompt = """
-            Listen carefully to this ${chunkDurationMs / 1000}-second audio clip from a video.
+            Listen carefully to this ${((chunkDurationMs / 1000L).coerceAtLeast(1L))}-second audio clip from a video.
             Transcribe all spoken dialogue into accurate timed subtitle cues.
             Return ONLY valid JSON (no markdown fences) as an array of objects:
             [{"startOffsetMs": 500, "endOffsetMs": 3200, "text": "Spoken sentence here"}]
@@ -84,7 +92,7 @@ class GeminiFailoverClient(
             - If there is no speech, return [].
         """.trimIndent()
 
-        val payload = JSONObject().apply {
+        val restPayload = JSONObject().apply {
             put("contents", JSONArray().apply {
                 put(JSONObject().apply {
                     put("parts", JSONArray().apply {
@@ -104,8 +112,20 @@ class GeminiFailoverClient(
             })
         }
 
-        executeWithFailover(AiTaskType.TRANSCRIBE, settings, payload).map { (jsonResponse, meta) ->
-            val rawText = extractTextFromResponse(jsonResponse)
+        executeAudioTaskWithFailover(
+            taskType = AiTaskType.TRANSCRIBE,
+            settings = settings,
+            wavBytes = wavBytes,
+            restPayload = restPayload,
+            liveSystemInstruction = "You are a precise audio-to-subtitle transcriber.",
+            liveUserPrompt = prompt,
+            liveResponseModality = "TEXT",
+            liveTemperature = 0.1
+        ).map { (outcome, meta) ->
+            val rawText = when (outcome) {
+                is TransportOutcome.Rest -> extractTextFromResponse(outcome.json)
+                is TransportOutcome.LiveWs -> outcome.ws.text
+            }
             val cues = parseTimedCues(rawText, chunkStartMs, chunkDurationMs, "ai_tr")
             TranscribeChunkResult(cues = cues, meta = meta)
         }
@@ -119,16 +139,15 @@ class GeminiFailoverClient(
         settings: AppSettings
     ): Result<LiveDubChunkResult> = withContext(Dispatchers.IO) {
         val base64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val clipSec = (chunkDurationMs / 1000L).coerceAtLeast(1L)
 
-        // First attempt: Audio+Text output for live dubbing models (e.g. gemini-4-live-translate)
-        // Fallback inside model/payload: if a model rejects AUDIO modality, automatically retry JSON script mode
         val audioDubPrompt = """
             You are a real-time cinematic dubbing voice actor.
-            Listen to this ${chunkDurationMs / 1000}-second audio clip and dub/translate the spoken dialogue naturally and colloquially into $targetLanguage.
-            Keep pacing matched to the original clip duration so the user hears fluent natural dubbing.
+            Listen carefully to the spoken audio clip ($clipSec seconds) and dub/translate the dialogue naturally and colloquially into $targetLanguage.
+            Keep pacing matched to the original clip duration so it sounds natural as live dubbing.
         """.trimIndent()
 
-        val audioPayload = JSONObject().apply {
+        val restAudioPayload = JSONObject().apply {
             put("contents", JSONArray().apply {
                 put(JSONObject().apply {
                     put("parts", JSONArray().apply {
@@ -149,12 +168,29 @@ class GeminiFailoverClient(
             })
         }
 
-        val audioAttempt = executeWithFailover(AiTaskType.LIVE_TRANSLATE, settings, audioPayload)
-        if (audioAttempt.isSuccess) {
-            val (resp, meta) = audioAttempt.getOrThrow()
-            val inlineAudio = extractAudioFromResponse(resp)
-            val textNote = extractTextFromResponse(resp)
-            if (inlineAudio != null) {
+        // Try Live API WebSocket / native AUDIO dubbing first across models
+        val liveOrAudioAttempt = executeAudioTaskWithFailover(
+            taskType = AiTaskType.LIVE_TRANSLATE,
+            settings = settings,
+            wavBytes = wavBytes,
+            restPayload = restAudioPayload,
+            liveSystemInstruction = audioDubPrompt,
+            liveUserPrompt = "Translate and speak the dialogue from the audio naturally in colloquial $targetLanguage.",
+            liveResponseModality = "AUDIO",
+            liveTemperature = 0.4
+        )
+
+        if (liveOrAudioAttempt.isSuccess) {
+            val (outcome, meta) = liveOrAudioAttempt.getOrThrow()
+            val wavAudio = when (outcome) {
+                is TransportOutcome.Rest -> extractAudioFromResponse(outcome.json)
+                is TransportOutcome.LiveWs -> outcome.ws.audioWavBytes
+            }
+            val textNote = when (outcome) {
+                is TransportOutcome.Rest -> extractTextFromResponse(outcome.json)
+                is TransportOutcome.LiveWs -> outcome.ws.text
+            }
+            if (wavAudio != null) {
                 val cues = if (textNote.isNotBlank()) {
                     listOf(
                         SubtitleCue(
@@ -168,17 +204,17 @@ class GeminiFailoverClient(
                     emptyList()
                 }
                 return@withContext Result.success(
-                    LiveDubChunkResult(dubbedAudioWav = inlineAudio, cues = cues, meta = meta)
+                    LiveDubChunkResult(dubbedAudioWav = wavAudio, cues = cues, meta = meta)
                 )
             }
         }
 
-        // Timed colloquial dubbing script mode (works across all Gemini Flash / Live Translate models + TTS dubbing)
+        // Timed colloquial dubbing script fallback (for text-only Flash models + Android TTS dubbing)
         val scriptPrompt = """
-            Listen to this ${chunkDurationMs / 1000}-second video audio clip.
-            Translate all spoken dialogue directly into fluent, natural, colloquial $targetLanguage (matching emotion, slang, and Iranian conversational tone if Persian).
+            Listen to this $clipSec-second video audio clip.
+            Translate all spoken dialogue directly into fluent, natural, colloquial $targetLanguage (matching emotion, slang, and everyday spoken tone).
             Return ONLY a valid JSON array of timed dubbing cues:
-            [{"startOffsetMs": 400, "endOffsetMs": 3100, "text": "ترجمه روان و محاوره‌ای"}]
+            [{"startOffsetMs": 400, "endOffsetMs": 3100, "text": "Translated line"}]
             Rules:
             - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
             - Keep lines concise enough to be spoken naturally in that duration.
@@ -205,7 +241,7 @@ class GeminiFailoverClient(
             })
         }
 
-        executeWithFailover(AiTaskType.LIVE_TRANSLATE, settings, scriptPayload).map { (resp, meta) ->
+        executeRestWithFailover(AiTaskType.LIVE_TRANSLATE, settings, scriptPayload).map { (resp, meta) ->
             val inlineAudio = extractAudioFromResponse(resp)
             val text = extractTextFromResponse(resp)
             val cues = parseTimedCues(text, chunkStartMs, chunkDurationMs, "ai_dub")
@@ -216,25 +252,39 @@ class GeminiFailoverClient(
     suspend fun translateSubtitlesColloquial(
         cues: List<SubtitleCue>,
         targetLanguage: String,
-        settings: AppSettings
+        settings: AppSettings,
+        startFromPositionMs: Long = 0L,
+        onPartialTranslated: (suspend (List<SubtitleCue>, AiExecutionMeta) -> Unit)? = null
     ): Result<TranslateSubtitlesResult> = withContext(Dispatchers.IO) {
         if (cues.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("زیرنویسی برای ترجمه وجود ندارد."))
+            return@withContext Result.failure(IllegalArgumentException("No subtitles to translate."))
         }
 
-        val translatedCues = mutableListOf<SubtitleCue>()
+        val workingCues = cues.toMutableList()
         var lastMeta = AiExecutionMeta(
             modelUsed = settings.modelPriorities.subtitleTranslateModels.firstOrNull().orEmpty(),
             keyLabelUsed = ""
         )
 
-        val batches = cues.chunked(35)
-        for (batch in batches) {
+        // Order batches so the batch starting at the user's current playback position translates FIRST!
+        val indexedBatches = workingCues.indices.chunked(30)
+        val firstRelevantBatchPos = indexedBatches.indexOfFirst { batchIndices ->
+            val lastIdx = batchIndices.last()
+            workingCues[lastIdx].endMs >= startFromPositionMs
+        }.coerceAtLeast(0)
+
+        val orderedBatches = if (firstRelevantBatchPos > 0) {
+            indexedBatches.drop(firstRelevantBatchPos) + indexedBatches.take(firstRelevantBatchPos)
+        } else {
+            indexedBatches
+        }
+
+        for (batchIndices in orderedBatches) {
             val inputJson = JSONArray().apply {
-                batch.forEachIndexed { idx, cue ->
+                batchIndices.forEachIndexed { localIdx, _ ->
                     put(JSONObject().apply {
-                        put("index", idx)
-                        put("text", cue.text)
+                        put("index", localIdx)
+                        put("text", workingCues[batchIndices[localIdx]].text)
                     })
                 }
             }
@@ -264,9 +314,9 @@ class GeminiFailoverClient(
                 })
             }
 
-            val res = executeWithFailover(AiTaskType.SUBTITLE_TRANSLATE, settings, payload)
+            val res = executeRestWithFailover(AiTaskType.SUBTITLE_TRANSLATE, settings, payload)
             if (res.isFailure) {
-                return@withContext Result.failure(res.exceptionOrNull() ?: IllegalStateException("خطا در ترجمه زیرنویس"))
+                return@withContext Result.failure(res.exceptionOrNull() ?: IllegalStateException("Translation failed"))
             }
 
             val (jsonResponse, meta) = res.getOrThrow()
@@ -274,28 +324,39 @@ class GeminiFailoverClient(
             val text = extractTextFromResponse(jsonResponse)
             val map = parseTranslatedBatch(text)
 
-            batch.forEachIndexed { idx, original ->
-                translatedCues.add(
-                    original.copy(
-                        id = "tr_${original.id}",
-                        text = map[idx]?.takeIf { it.isNotBlank() } ?: original.text
-                    )
+            batchIndices.forEachIndexed { localIdx, cueIndex ->
+                val original = workingCues[cueIndex]
+                workingCues[cueIndex] = original.copy(
+                    id = "tr_${original.id}",
+                    text = map[localIdx]?.takeIf { it.isNotBlank() } ?: original.text
                 )
             }
+
+            onPartialTranslated?.invoke(workingCues.toList(), meta)
         }
 
-        Result.success(TranslateSubtitlesResult(cues = translatedCues, meta = lastMeta))
+        Result.success(TranslateSubtitlesResult(cues = workingCues, meta = lastMeta))
     }
 
-    private fun executeWithFailover(
+    private sealed class TransportOutcome {
+        data class Rest(val json: JSONObject) : TransportOutcome()
+        data class LiveWs(val ws: LiveWsResponse) : TransportOutcome()
+    }
+
+    private suspend fun executeAudioTaskWithFailover(
         taskType: AiTaskType,
         settings: AppSettings,
-        payload: JSONObject
-    ): Result<Pair<JSONObject, AiExecutionMeta>> {
+        wavBytes: ByteArray,
+        restPayload: JSONObject,
+        liveSystemInstruction: String,
+        liveUserPrompt: String,
+        liveResponseModality: String,
+        liveTemperature: Double
+    ): Result<Pair<TransportOutcome, AiExecutionMeta>> {
         val keys = settings.apiKeys.filter { it.enabled && it.key.isNotBlank() }
         if (keys.isEmpty()) {
             return Result.failure(
-                IllegalStateException("هیچ کلید API فعالی در تنظیمات ثبت نشده است. از بخش تنظیمات حداقل یک کلید جمینای وارد کنید.")
+                IllegalStateException("هیچ کلید API فعالی در تنظیمات ثبت نشده است.")
             )
         }
 
@@ -315,12 +376,26 @@ class GeminiFailoverClient(
             for (offset in 0 until totalKeys) {
                 val keyIdx = (startIdx + offset) % totalKeys
                 val entry: ApiKeyEntry = keys[keyIdx]
+                val apiKey = entry.key.trim()
+
+                var transport = detectModelTransport(model, apiKey, taskType)
+
                 try {
-                    val responseJson = executeRequest(entry.key.trim(), model, payload)
+                    val outcome = executeWithTransportAndAutoFallback(
+                        apiKey = apiKey,
+                        model = model,
+                        preferredTransport = transport,
+                        wavBytes = wavBytes,
+                        restPayload = restPayload,
+                        liveSystemInstruction = liveSystemInstruction,
+                        liveUserPrompt = liveUserPrompt,
+                        liveResponseModality = liveResponseModality,
+                        liveTemperature = liveTemperature
+                    )
                     lastWorkingKeyIndex = keyIdx
                     onKeyStatusChanged(entry.id, KeyHealthStatus.ACTIVE, null)
                     return Result.success(
-                        responseJson to AiExecutionMeta(
+                        outcome to AiExecutionMeta(
                             modelUsed = model,
                             keyLabelUsed = entry.label
                         )
@@ -333,8 +408,17 @@ class GeminiFailoverClient(
                     }
                     onKeyStatusChanged(entry.id, newStatus, ex.message)
                     errors.add("[$model | ${entry.label}]: ${ex.message}")
-                    // If error is 400 invalid argument (e.g. model doesn't support AUDIO modality),
-                    // don't waste other keys on the exact same incompatible model payload
+                    if (ex.httpCode == 400 || ex.httpCode == 404) {
+                        break
+                    }
+                } catch (ex: GeminiLiveException) {
+                    val newStatus = when (ex.httpCode) {
+                        429 -> KeyHealthStatus.RATE_LIMITED
+                        401, 403 -> KeyHealthStatus.INVALID
+                        else -> entry.lastStatus
+                    }
+                    onKeyStatusChanged(entry.id, newStatus, ex.message)
+                    errors.add("[$model | ${entry.label}]: ${ex.message}")
                     if (ex.httpCode == 400 || ex.httpCode == 404) {
                         break
                     }
@@ -349,8 +433,196 @@ class GeminiFailoverClient(
         )
     }
 
-    private fun executeRequest(apiKey: String, model: String, payload: JSONObject): JSONObject {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+    private suspend fun executeWithTransportAndAutoFallback(
+        apiKey: String,
+        model: String,
+        preferredTransport: ModelTransport,
+        wavBytes: ByteArray,
+        restPayload: JSONObject,
+        liveSystemInstruction: String,
+        liveUserPrompt: String,
+        liveResponseModality: String,
+        liveTemperature: Double
+    ): TransportOutcome {
+        return when (preferredTransport) {
+            ModelTransport.LIVE_WEBSOCKET -> {
+                try {
+                    val wsRes = liveWsClient.generateFromAudioChunk(
+                        apiKey = apiKey,
+                        model = model,
+                        wavBytes = wavBytes,
+                        systemInstruction = liveSystemInstruction,
+                        userPrompt = liveUserPrompt,
+                        responseModality = liveResponseModality,
+                        temperature = liveTemperature
+                    )
+                    modelTransportCache[model] = ModelTransport.LIVE_WEBSOCKET
+                    TransportOutcome.LiveWs(wsRes)
+                } catch (ex: GeminiLiveException) {
+                    val msg = ex.message.orEmpty().lowercase()
+                    val shouldFallbackToRest = ex.httpCode == 400 && (
+                        "generatecontent" in msg ||
+                            "bidi" in msg && "not" in msg ||
+                            "unsupported" in msg
+                        )
+                    if (shouldFallbackToRest) {
+                        modelTransportCache[model] = ModelTransport.REST_GENERATE
+                        TransportOutcome.Rest(executeRestRequest(apiKey, model, restPayload))
+                    } else {
+                        throw ex
+                    }
+                }
+            }
+            ModelTransport.REST_GENERATE -> {
+                try {
+                    val json = executeRestRequest(apiKey, model, restPayload)
+                    modelTransportCache[model] = ModelTransport.REST_GENERATE
+                    TransportOutcome.Rest(json)
+                } catch (ex: ApiCallException) {
+                    val msg = ex.message.orEmpty().lowercase()
+                    val requiresBidiWs = ex.httpCode == 400 && (
+                        "bidigeneratecontent" in msg ||
+                            "websocket" in msg ||
+                            "gemini live api" in msg
+                        )
+                    if (requiresBidiWs) {
+                        modelTransportCache[model] = ModelTransport.LIVE_WEBSOCKET
+                        val wsRes = liveWsClient.generateFromAudioChunk(
+                            apiKey = apiKey,
+                            model = model,
+                            wavBytes = wavBytes,
+                            systemInstruction = liveSystemInstruction,
+                            userPrompt = liveUserPrompt,
+                            responseModality = liveResponseModality,
+                            temperature = liveTemperature
+                        )
+                        TransportOutcome.LiveWs(wsRes)
+                    } else {
+                        throw ex
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Automatically inspects Gemini model metadata (`supportedGenerationMethods`) to decide
+     * whether the model requires REST `generateContent` or WebSocket `bidiGenerateContent`.
+     */
+    private fun detectModelTransport(model: String, apiKey: String, taskType: AiTaskType): ModelTransport {
+        modelTransportCache[model]?.let { return it }
+
+        val detected = runCatching {
+            val cleanModel = model.removePrefix("models/")
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel?key=$apiKey"
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string().orEmpty()
+                val methods = JSONObject(body).optJSONArray("supportedGenerationMethods")
+                    ?: return@runCatching null
+                val methodList = buildList {
+                    for (i in 0 until methods.length()) {
+                        add(methods.optString(i))
+                    }
+                }
+                val supportsBidi = methodList.any { it.equals("bidiGenerateContent", ignoreCase = true) }
+                val supportsRest = methodList.any { it.equals("generateContent", ignoreCase = true) }
+                when {
+                    supportsBidi && !supportsRest -> ModelTransport.LIVE_WEBSOCKET
+                    supportsBidi && taskType == AiTaskType.LIVE_TRANSLATE && model.contains("live", ignoreCase = true) ->
+                        ModelTransport.LIVE_WEBSOCKET
+                    supportsRest -> ModelTransport.REST_GENERATE
+                    supportsBidi -> ModelTransport.LIVE_WEBSOCKET
+                    else -> null
+                }
+            }
+        }.getOrNull()
+
+        val resolved = detected ?: if (
+            model.contains("live", ignoreCase = true) ||
+            model.contains("native-audio", ignoreCase = true)
+        ) {
+            ModelTransport.LIVE_WEBSOCKET
+        } else {
+            ModelTransport.REST_GENERATE
+        }
+
+        modelTransportCache[model] = resolved
+        return resolved
+    }
+
+    private fun executeRestWithFailover(
+        taskType: AiTaskType,
+        settings: AppSettings,
+        payload: JSONObject
+    ): Result<Pair<JSONObject, AiExecutionMeta>> {
+        val keys = settings.apiKeys.filter { it.enabled && it.key.isNotBlank() }
+        if (keys.isEmpty()) {
+            return Result.failure(
+                IllegalStateException("هیچ کلید API فعالی در تنظیمات ثبت نشده است.")
+            )
+        }
+
+        val models = settings.modelPriorities.modelsFor(taskType)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (models.isEmpty()) {
+            return Result.failure(IllegalStateException("هیچ مدلی برای این قابلیت تعریف نشده است."))
+        }
+
+        val errors = mutableListOf<String>()
+
+        for (model in models) {
+            // Skip known WebSocket-only models on pure REST tasks like text batch translation
+            if (modelTransportCache[model] == ModelTransport.LIVE_WEBSOCKET && taskType == AiTaskType.SUBTITLE_TRANSLATE) {
+                continue
+            }
+            val totalKeys = keys.size
+            val startIdx = lastWorkingKeyIndex.coerceIn(0, totalKeys - 1)
+
+            for (offset in 0 until totalKeys) {
+                val keyIdx = (startIdx + offset) % totalKeys
+                val entry: ApiKeyEntry = keys[keyIdx]
+                try {
+                    val responseJson = executeRestRequest(entry.key.trim(), model, payload)
+                    lastWorkingKeyIndex = keyIdx
+                    onKeyStatusChanged(entry.id, KeyHealthStatus.ACTIVE, null)
+                    return Result.success(
+                        responseJson to AiExecutionMeta(
+                            modelUsed = model,
+                            keyLabelUsed = entry.label
+                        )
+                    )
+                } catch (ex: ApiCallException) {
+                    val msgLower = ex.message.orEmpty().lowercase()
+                    if (ex.httpCode == 400 && ("bidigeneratecontent" in msgLower || "websocket" in msgLower)) {
+                        modelTransportCache[model] = ModelTransport.LIVE_WEBSOCKET
+                    }
+                    val newStatus = when (ex.httpCode) {
+                        429 -> KeyHealthStatus.RATE_LIMITED
+                        401, 403 -> KeyHealthStatus.INVALID
+                        else -> entry.lastStatus
+                    }
+                    onKeyStatusChanged(entry.id, newStatus, ex.message)
+                    errors.add("[$model | ${entry.label}]: ${ex.message}")
+                    if (ex.httpCode == 400 || ex.httpCode == 404) {
+                        break
+                    }
+                } catch (ex: Exception) {
+                    errors.add("[$model | ${entry.label}]: ${ex.localizedMessage ?: "Network error"}")
+                }
+            }
+        }
+
+        return Result.failure(
+            IllegalStateException("همه مدل‌ها و کلیدها با خطا مواجه شدند:\n${errors.takeLast(3).joinToString("\n")}")
+        )
+    }
+
+    private fun executeRestRequest(apiKey: String, model: String, payload: JSONObject): JSONObject {
+        val cleanModel = model.removePrefix("models/")
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$apiKey"
         val request = Request.Builder()
             .url(url)
             .post(payload.toString().toRequestBody(jsonMediaType))
