@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -257,7 +256,6 @@ fun HorizontalSeekPreviewHud(
 fun AiChunkLoadingOverlay(
     visible: Boolean,
     statusText: String?,
-    isDubbing: Boolean,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -296,13 +294,13 @@ fun AiChunkLoadingOverlay(
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(
-                        imageVector = if (isDubbing) Icons.Rounded.GraphicEq else Icons.Rounded.AutoAwesome,
+                        imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (isDubbing) strings.aiDubbingHeader else strings.aiTranscribeHeader,
+                        text = strings.aiTranscribeHeader,
                         style = MaterialTheme.typography.labelLarge.copy(
                             color = Color.White,
                             fontWeight = FontWeight.Bold

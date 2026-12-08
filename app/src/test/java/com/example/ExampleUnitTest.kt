@@ -68,4 +68,13 @@ class ExampleUnitTest {
             Locale.setDefault(prev)
         }
     }
+
+    @Test
+    fun aiTaskAndModelConfig_excludesDubbingAndIncludesTranscribeModels() {
+        val tasks = com.example.data.model.AiTaskType.entries
+        assertEquals(2, tasks.size)
+        val defaults = com.example.data.model.ModelPriorityConfig()
+        assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe"))
+        assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe-live"))
+    }
 }

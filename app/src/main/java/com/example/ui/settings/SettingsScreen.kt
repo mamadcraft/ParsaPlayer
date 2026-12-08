@@ -463,7 +463,6 @@ fun SettingsScreen(
                             AiTaskType.entries.forEach { task ->
                                 val taskTitle = when (task) {
                                     AiTaskType.TRANSCRIBE -> strings.taskTranscribe
-                                    AiTaskType.LIVE_TRANSLATE -> strings.taskLiveDub
                                     AiTaskType.SUBTITLE_TRANSLATE -> strings.taskSubtitleTranslate
                                 }
                                 val models = settings.modelPriorities.modelsFor(task)

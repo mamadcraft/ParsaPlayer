@@ -52,13 +52,11 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
@@ -539,7 +537,6 @@ fun PlayerScreen(
                 AiChunkLoadingOverlay(
                     visible = uiState.isAiPausedForLoading,
                     statusText = uiState.aiLoadingStatus,
-                    isDubbing = uiState.isAiLiveDubActive,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(horizontal = 24.dp)
@@ -631,9 +628,9 @@ fun PlayerScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (uiState.isAiTranscribeActive || uiState.isAiLiveDubActive) {
+                                if (uiState.isAiTranscribeActive) {
                                     Text(
-                                        text = if (uiState.isAiLiveDubActive) strings.liveDubActive else strings.transcribeActive,
+                                        text = strings.transcribeActive,
                                         style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary),
                                         maxLines = 1
                                     )
@@ -650,7 +647,7 @@ fun PlayerScreen(
                                 text = "AI",
                                 icon = Icons.Rounded.AutoAwesome,
                                 onClick = { showAiSheet = true },
-                                isActive = uiState.isAiTranscribeActive || uiState.isAiLiveDubActive,
+                                isActive = uiState.isAiTranscribeActive,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("open_ai_sheet_button")
                             )
@@ -924,14 +921,6 @@ fun PlayerScreen(
                                 isActive = uiState.isAiTranscribeActive,
                                 darkOverlay = true
                             )
-
-                            LiquidGlassPill(
-                                text = strings.liveDubShort,
-                                icon = Icons.Rounded.RecordVoiceOver,
-                                onClick = { viewModel.toggleAiLiveDub() },
-                                isActive = uiState.isAiLiveDubActive,
-                                darkOverlay = true
-                            )
                         }
                     }
                 }
@@ -974,7 +963,6 @@ fun PlayerScreen(
             onDismiss = { showAiSheet = false },
             onToggleTranscribe = viewModel::toggleAiTranscribe,
             onToggleDirectTranslate = viewModel::toggleDirectTranslateTranscribe,
-            onToggleLiveDub = viewModel::toggleAiLiveDub,
             onTranslateColloquial = { lang -> viewModel.translateTranscriptColloquial(lang) },
             onOpenSettings = onOpenSettings
         )

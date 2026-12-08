@@ -39,7 +39,6 @@ class SettingsRepository(private val context: Context) {
         val SUB_BOTTOM_PADDING = floatPreferencesKey("sub_bottom_padding")
         val API_KEYS_JSON = stringPreferencesKey("api_keys_json")
         val TRANSCRIBE_MODELS_JSON = stringPreferencesKey("transcribe_models_json")
-        val LIVE_TRANSLATE_MODELS_JSON = stringPreferencesKey("live_translate_models_json")
         val SUBTITLE_TRANSLATE_MODELS_JSON = stringPreferencesKey("subtitle_translate_models_json")
         val DEFAULT_TARGET_LANG = stringPreferencesKey("default_target_lang")
         val CHUNK_DURATION_SEC = intPreferencesKey("chunk_duration_sec")
@@ -63,7 +62,6 @@ class SettingsRepository(private val context: Context) {
             apiKeys = decodeApiKeys(prefs[Keys.API_KEYS_JSON]),
             modelPriorities = ModelPriorityConfig(
                 transcribeModels = decodeStringList(prefs[Keys.TRANSCRIBE_MODELS_JSON], defaultModels.transcribeModels),
-                liveTranslateModels = decodeStringList(prefs[Keys.LIVE_TRANSLATE_MODELS_JSON], defaultModels.liveTranslateModels),
                 subtitleTranslateModels = decodeStringList(prefs[Keys.SUBTITLE_TRANSLATE_MODELS_JSON], defaultModels.subtitleTranslateModels)
             ),
             defaultTargetLanguage = prefs[Keys.DEFAULT_TARGET_LANG] ?: "فارسی (عامیانه و روان ایرانی)",
@@ -102,7 +100,6 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateModelPriorities(config: ModelPriorityConfig) {
         context.dataStore.edit {
             it[Keys.TRANSCRIBE_MODELS_JSON] = encodeStringList(config.transcribeModels)
-            it[Keys.LIVE_TRANSLATE_MODELS_JSON] = encodeStringList(config.liveTranslateModels)
             it[Keys.SUBTITLE_TRANSLATE_MODELS_JSON] = encodeStringList(config.subtitleTranslateModels)
         }
     }

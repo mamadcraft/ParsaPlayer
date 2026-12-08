@@ -56,18 +56,13 @@ data class ApiKeyEntry(
 
 enum class AiTaskType(val titleFa: String) {
     TRANSCRIBE("تبدیل گفتار به زیرنویس (Transcribe)"),
-    LIVE_TRANSLATE("دوبله و ترجمه زنده (Live Dubbing)"),
     SUBTITLE_TRANSLATE("ترجمه محاوره‌ای زیرنویس (Translate)")
 }
 
 data class ModelPriorityConfig(
     val transcribeModels: List<String> = listOf(
         "gemini-3.5-transcribe",
-        "gemini-3.5-flash",
-        "gemini-2.5-flash"
-    ),
-    val liveTranslateModels: List<String> = listOf(
-        "gemini-4-live-translate",
+        "gemini-3.5-transcribe-live",
         "gemini-3.5-flash",
         "gemini-2.5-flash"
     ),
@@ -79,7 +74,6 @@ data class ModelPriorityConfig(
 ) {
     fun modelsFor(task: AiTaskType): List<String> = when (task) {
         AiTaskType.TRANSCRIBE -> transcribeModels
-        AiTaskType.LIVE_TRANSLATE -> liveTranslateModels
         AiTaskType.SUBTITLE_TRANSLATE -> subtitleTranslateModels
     }
 }

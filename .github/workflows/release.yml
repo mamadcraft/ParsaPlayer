@@ -58,7 +58,7 @@ jobs:
       - name: Extract App Version from Gradle
         run: |
           VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "VERSION_NAME=${VERSION_NAME:-1.1.0}" >> $GITHUB_ENV
+          echo "VERSION_NAME=${VERSION_NAME:-1.1.1}" >> $GITHUB_ENV
 
       - name: Build Release APK
         run: ./gradlew assembleRelease --no-daemon

@@ -178,7 +178,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val current = settings.value.modelPriorities
         val updated = when (task) {
             AiTaskType.TRANSCRIBE -> current.copy(transcribeModels = list)
-            AiTaskType.LIVE_TRANSLATE -> current.copy(liveTranslateModels = list)
             AiTaskType.SUBTITLE_TRANSLATE -> current.copy(subtitleTranslateModels = list)
         }
         viewModelScope.launch { repository.updateModelPriorities(updated) }

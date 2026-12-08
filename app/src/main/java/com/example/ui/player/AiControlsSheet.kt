@@ -13,8 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
@@ -53,7 +51,6 @@ fun AiControlsSheet(
     onDismiss: () -> Unit,
     onToggleTranscribe: () -> Unit,
     onToggleDirectTranslate: () -> Unit,
-    onToggleLiveDub: () -> Unit,
     onTranslateColloquial: (String) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -171,60 +168,9 @@ fun AiControlsSheet(
             }
         }
 
-        // 2. Live Chunked Dubbing
-        LiquidGlassCard(
-            cornerRadius = 16.dp,
-            elevation = 4.dp,
-            translucentDarkOverlay = true
-        ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(strings.liveDubShort, style = MaterialTheme.typography.titleSmall.copy(color = Color.White))
-                    }
-                    Text(
-                        text = settings.modelPriorities.liveTranslateModels.firstOrNull().orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFCBD5E1),
-                        maxLines = 1
-                    )
-                }
-                Button(
-                    onClick = {
-                        onToggleLiveDub()
-                        onDismiss()
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ai_livedub_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (uiState.isAiLiveDubActive) {
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                        } else {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)
-                        }
-                    )
-                ) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (uiState.isAiLiveDubActive) strings.stopLiveDub else strings.startLiveDub,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-
         HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-        // 3. Translate Subtitles
+        // 2. Translate Subtitles
         LiquidGlassCard(
             cornerRadius = 16.dp,
             elevation = 4.dp,
