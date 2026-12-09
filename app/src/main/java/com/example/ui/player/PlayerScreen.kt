@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
@@ -481,7 +482,7 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
 
-            // 5. Long-press 2x badge
+            // 5. Long-press 2x badge (subtle translucent glass positioned safely below top bar)
             AnimatedVisibility(
                 visible = uiState.isLongPress2x,
                 enter = fadeIn(),
@@ -492,15 +493,33 @@ fun PlayerScreen(
                         WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                             .union(WindowInsets.statusBars)
                     )
-                    .padding(top = 18.dp)
+                    .padding(top = if (controlsShownOnScreen) 74.dp else 18.dp)
             ) {
-                LiquidGlassPill(
-                    text = strings.speed2xBadge,
-                    icon = Icons.Rounded.FastForward,
-                    onClick = {},
-                    isActive = true,
-                    darkOverlay = true
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0x4D090F1D))
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = strings.speed2xBadge,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             // 6. Double-tap feedback
@@ -590,7 +609,29 @@ fun PlayerScreen(
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val isCompactTopBar = maxWidth < 560.dp
+
+                    val triggerRotate: () -> Unit = {
+                        activity?.let { act ->
+                            val isLandscape = act.resources.configuration.orientation ==
+                                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                            act.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            }
+                        }
+                    }
+
+                    val triggerPip: () -> Unit = {
+                        if (Settings.canDrawOverlays(context)) {
+                            launchFloatingPipNow()
+                        } else {
+                            showPipPermissionDialog = true
+                        }
+                    }
+
                     // Top Translucent Glass Bar (padded cleanly away from display cutout / hole punch)
                     Row(
                         modifier = Modifier
@@ -602,14 +643,12 @@ fun PlayerScreen(
                             .windowInsetsPadding(topCutoutInsets)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .widthIn(min = 110.dp)
-                                .weight(1f),
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             NeumorphicIconOrb(
                                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -618,12 +657,18 @@ fun PlayerScreen(
                                     viewModel.exitVideoSession()
                                     onBack()
                                 },
-                                size = 38.dp,
-                                iconSize = 19.dp,
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 darkOverlay = true,
-                                modifier = Modifier.testTag("player_back_button")
+                                modifier = Modifier
+                                    .requiredSize(40.dp)
+                                    .testTag("player_back_button")
                             )
-                            Column(modifier = Modifier.padding(end = 6.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 4.dp)
+                            ) {
                                 Text(
                                     text = uiState.videoTitle,
                                     style = MaterialTheme.typography.titleMedium.copy(color = Color.White),
@@ -641,7 +686,6 @@ fun PlayerScreen(
                         }
 
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -653,75 +697,63 @@ fun PlayerScreen(
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("open_ai_sheet_button")
                             )
-                            NeumorphicIconOrb(
-                                icon = Icons.Rounded.PictureInPictureAlt,
-                                contentDescription = strings.pipButtonLabel,
-                                onClick = {
-                                    if (Settings.canDrawOverlays(context)) {
-                                        launchFloatingPipNow()
-                                    } else {
-                                        showPipPermissionDialog = true
-                                    }
-                                },
-                                size = 38.dp,
-                                iconSize = 19.dp,
-                                darkOverlay = true,
-                                modifier = Modifier.testTag("pip_mode_button")
-                            )
-                            NeumorphicIconOrb(
-                                icon = Icons.Rounded.Subtitles,
-                                contentDescription = strings.subtitlesHeader,
-                                onClick = { showSubtitleSheet = true },
-                                size = 38.dp,
-                                iconSize = 19.dp,
-                                darkOverlay = true,
-                                modifier = Modifier.testTag("open_subtitles_button")
-                            )
-                            NeumorphicIconOrb(
-                                icon = Icons.Rounded.Audiotrack,
-                                contentDescription = strings.audioTracks,
-                                onClick = { showAudioSpeedSheet = true },
-                                size = 38.dp,
-                                iconSize = 19.dp,
-                                darkOverlay = true,
-                                modifier = Modifier.testTag("open_audio_sheet_button")
-                            )
-                            NeumorphicIconOrb(
-                                icon = Icons.Rounded.AspectRatio,
-                                contentDescription = strings.aspectFit,
-                                onClick = { viewModel.cycleAspectRatio() },
-                                size = 38.dp,
-                                iconSize = 19.dp,
-                                darkOverlay = true,
-                                modifier = Modifier.testTag("aspect_ratio_button")
-                            )
-                            NeumorphicIconOrb(
-                                icon = Icons.Rounded.ScreenRotation,
-                                contentDescription = "Rotate",
-                                onClick = {
-                                    activity?.let { act ->
-                                        val isLandscape = act.resources.configuration.orientation ==
-                                            android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                                        act.requestedOrientation = if (isLandscape) {
-                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                                        } else {
-                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                        }
-                                    }
-                                },
-                                size = 38.dp,
-                                iconSize = 19.dp,
-                                darkOverlay = true,
-                                modifier = Modifier.testTag("rotate_screen_button")
-                            )
+                            if (!isCompactTopBar) {
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.PictureInPictureAlt,
+                                    contentDescription = strings.pipButtonLabel,
+                                    onClick = triggerPip,
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(38.dp).testTag("pip_mode_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.Subtitles,
+                                    contentDescription = strings.subtitlesHeader,
+                                    onClick = { showSubtitleSheet = true },
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(38.dp).testTag("open_subtitles_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.Audiotrack,
+                                    contentDescription = strings.audioTracks,
+                                    onClick = { showAudioSpeedSheet = true },
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(38.dp).testTag("open_audio_sheet_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.AspectRatio,
+                                    contentDescription = strings.aspectFit,
+                                    onClick = { viewModel.cycleAspectRatio() },
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(38.dp).testTag("aspect_ratio_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.ScreenRotation,
+                                    contentDescription = "Rotate",
+                                    onClick = triggerRotate,
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(38.dp).testTag("rotate_screen_button")
+                                )
+                            }
                             NeumorphicIconOrb(
                                 icon = Icons.Rounded.Lock,
                                 contentDescription = strings.lockScreen,
                                 onClick = { viewModel.toggleLock() },
-                                size = 38.dp,
+                                size = 40.dp,
                                 iconSize = 19.dp,
                                 darkOverlay = true,
-                                modifier = Modifier.testTag("lock_player_button")
+                                modifier = Modifier
+                                    .requiredSize(40.dp)
+                                    .testTag("lock_player_button")
                             )
                         }
                     }
@@ -753,7 +785,7 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Center Neumorphic Transport Controls (Always LTR physical layout)
+                    // Center Neumorphic Transport Controls (Always LTR physical layout, translucent glass play/pause)
                     if (!uiState.isAiPausedForLoading) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
@@ -774,9 +806,9 @@ fun PlayerScreen(
                                 icon = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (uiState.isPlaying) "Pause" else strings.play,
                                 onClick = { viewModel.togglePlayPause() },
-                                size = 72.dp,
-                                iconSize = 38.dp,
-                                isActive = true,
+                                size = 70.dp,
+                                iconSize = 36.dp,
+                                isActive = false,
                                 darkOverlay = true,
                                 modifier = Modifier.testTag("play_pause_button")
                             )
@@ -916,13 +948,50 @@ fun PlayerScreen(
                                 modifier = Modifier.testTag("speed_cycle_button")
                             )
 
-                            LiquidGlassPill(
-                                text = strings.transcribeShort,
-                                icon = Icons.Rounded.AutoAwesome,
-                                onClick = { viewModel.toggleAiTranscribe() },
-                                isActive = uiState.isAiTranscribeActive,
-                                darkOverlay = true
-                            )
+                            if (isCompactTopBar) {
+                                LiquidGlassPill(
+                                    text = strings.subtitlesHeader,
+                                    icon = Icons.Rounded.Subtitles,
+                                    onClick = { showSubtitleSheet = true },
+                                    isActive = uiState.enabledSubtitleLayers.isNotEmpty(),
+                                    darkOverlay = true,
+                                    modifier = Modifier.testTag("open_subtitles_button")
+                                )
+                                LiquidGlassPill(
+                                    text = strings.audioTracks,
+                                    icon = Icons.Rounded.Audiotrack,
+                                    onClick = { showAudioSpeedSheet = true },
+                                    darkOverlay = true,
+                                    modifier = Modifier.testTag("open_audio_sheet_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.PictureInPictureAlt,
+                                    contentDescription = strings.pipButtonLabel,
+                                    onClick = triggerPip,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(36.dp).testTag("pip_mode_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.AspectRatio,
+                                    contentDescription = strings.aspectFit,
+                                    onClick = { viewModel.cycleAspectRatio() },
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(36.dp).testTag("aspect_ratio_button")
+                                )
+                                NeumorphicIconOrb(
+                                    icon = Icons.Rounded.ScreenRotation,
+                                    contentDescription = "Rotate",
+                                    onClick = triggerRotate,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    darkOverlay = true,
+                                    modifier = Modifier.requiredSize(36.dp).testTag("rotate_screen_button")
+                                )
+                            }
                         }
                     }
                 }

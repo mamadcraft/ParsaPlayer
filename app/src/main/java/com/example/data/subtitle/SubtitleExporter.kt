@@ -39,6 +39,23 @@ object SubtitleExporter {
         }
     }
 
+    suspend fun saveSingleTrackToDownloads(
+        context: Context,
+        videoTitle: String,
+        cues: List<SubtitleCue>,
+        fileSuffix: String,
+        timestampTag: Long = System.currentTimeMillis()
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(cues.isNotEmpty()) { "No subtitles to save." }
+            val baseName = sanitizeBaseName(videoTitle)
+            val suffix = if (fileSuffix.isNotBlank()) "_$fileSuffix" else ""
+            val fileName = "${baseName}${suffix}_${timestampTag % 100_000}.srt"
+            writeSrtFileToParsaDownloads(context, fileName, formatAsSrt(cues))
+            fileName
+        }
+    }
+
     suspend fun saveSubtitlesToDownloads(
         context: Context,
         videoTitle: String,

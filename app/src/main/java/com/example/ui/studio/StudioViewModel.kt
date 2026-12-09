@@ -159,22 +159,47 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         coordinator.deleteJob(jobId)
     }
 
-    fun downloadJobSubtitles(job: StudioJob) {
+    fun downloadOriginalSubtitles(job: StudioJob) {
         val strings = stringsFor(settings.value.uiLanguage)
-        if (job.transcribedCues.isEmpty() && job.translatedCues.isEmpty()) {
+        if (job.transcribedCues.isEmpty()) {
             _uiState.update { it.copy(statusBannerMessage = strings.studioNoCuesYet) }
             return
         }
         viewModelScope.launch {
-            val res = SubtitleExporter.saveSubtitlesToDownloads(
+            val res = SubtitleExporter.saveSingleTrackToDownloads(
                 context = appContext,
                 videoTitle = job.videoTitle,
-                transcriptCues = job.transcribedCues,
-                translatedCues = job.translatedCues
+                cues = job.transcribedCues,
+                fileSuffix = "original"
             )
-            res.onSuccess { files ->
+            res.onSuccess { fileName ->
                 _uiState.update {
-                    it.copy(statusBannerMessage = strings.studioSavedToDownloads(files.joinToString("\n")))
+                    it.copy(statusBannerMessage = strings.studioSavedToDownloads(fileName))
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = err.localizedMessage ?: "Save failed")
+                }
+            }
+        }
+    }
+
+    fun downloadTranslatedSubtitles(job: StudioJob) {
+        val strings = stringsFor(settings.value.uiLanguage)
+        if (job.translatedCues.isEmpty()) {
+            _uiState.update { it.copy(statusBannerMessage = strings.studioNoCuesYet) }
+            return
+        }
+        viewModelScope.launch {
+            val res = SubtitleExporter.saveSingleTrackToDownloads(
+                context = appContext,
+                videoTitle = job.videoTitle,
+                cues = job.translatedCues,
+                fileSuffix = "translated"
+            )
+            res.onSuccess { fileName ->
+                _uiState.update {
+                    it.copy(statusBannerMessage = strings.studioSavedToDownloads(fileName))
                 }
             }.onFailure { err ->
                 _uiState.update {

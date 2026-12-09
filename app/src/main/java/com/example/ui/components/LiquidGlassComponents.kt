@@ -211,11 +211,11 @@ fun NeumorphicIconOrb(
 
     val fillBrush = when {
         isActive && darkOverlay -> Brush.linearGradient(
-            listOf(primary.copy(alpha = 0.68f), secondary.copy(alpha = 0.56f))
+            listOf(primary.copy(alpha = 0.56f), secondary.copy(alpha = 0.44f))
         )
         isActive -> Brush.linearGradient(listOf(primary, secondary))
         darkOverlay -> Brush.linearGradient(
-            listOf(Color(0x4D25344E), Color(0x360B1220))
+            listOf(Color(0x3D1F2D45), Color(0x2B09101D))
         )
         isDark -> Brush.linearGradient(listOf(Color(0xB81E293B), Color(0xAD0F172A)))
         else -> Brush.linearGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEAF0F6)))

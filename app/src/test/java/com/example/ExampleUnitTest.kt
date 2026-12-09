@@ -204,4 +204,43 @@ class ExampleUnitTest {
         assertEquals(false, fromModel.cameFromInputTranscriptionOnly)
         assertEquals("سلام دنیا.", fromModel.text)
     }
+
+    @Test
+    fun normalizeSubtitleCues_keepsShortMultiSentenceGroupedAndSplitsLongMonologueCleanly() {
+        val shortCombined = com.example.data.model.SubtitleCue(
+            id = "c1",
+            startMs = 1_000L,
+            endMs = 4_500L,
+            text = "Wait a second. Are you sure? Let's go!"
+        )
+        val shortResult = com.example.data.ai.GeminiFailoverClient.normalizeSubtitleCues(listOf(shortCombined))
+        assertEquals(1, shortResult.size)
+        assertEquals("Wait a second. Are you sure? Let's go!", shortResult[0].text)
+        assertEquals(1_000L, shortResult[0].startMs)
+        assertEquals(4_500L, shortResult[0].endMs)
+
+        val giantMonologue = com.example.data.model.SubtitleCue(
+            id = "c2",
+            startMs = 10_000L,
+            endMs = 24_000L,
+            text = "We tried calling the station three times before midnight, and nobody picked up the phone. " +
+                "Then the power went out across the entire block so we packed our bags in the dark. " +
+                "By the time we reached the bridge, the storm had already flooded the lower road."
+        )
+        val splitResult = com.example.data.ai.GeminiFailoverClient.normalizeSubtitleCues(
+            cues = listOf(giantMonologue),
+            maxCharsPerCue = 88,
+            minPartChars = 22
+        )
+        assertEquals(true, splitResult.size >= 3)
+        assertEquals(10_000L, splitResult.first().startMs)
+        assertEquals(24_000L, splitResult.last().endMs)
+        splitResult.forEach { part ->
+            assertEquals(true, part.text.length >= 22)
+            assertEquals(true, part.endMs > part.startMs)
+        }
+        for (i in 0 until splitResult.size - 1) {
+            assertEquals(splitResult[i].endMs, splitResult[i + 1].startMs)
+        }
+    }
 }

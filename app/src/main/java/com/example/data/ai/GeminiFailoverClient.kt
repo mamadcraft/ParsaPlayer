@@ -51,6 +51,7 @@ class GeminiFailoverClient(
     private val modelTransportCache = ConcurrentHashMap<String, ModelTransport>()
     private val noThinkingSupportModels = ConcurrentHashMap.newKeySet<String>()
     private val noAudioTranscribeConfigModels = ConcurrentHashMap.newKeySet<String>()
+    private val noSafetySettingsModels = ConcurrentHashMap.newKeySet<String>()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private var lastWorkingKeyIndex = 0
 
@@ -83,21 +84,25 @@ class GeminiFailoverClient(
 
         val generalPrompt = if (!directTranslateLanguage.isNullOrBlank()) {
             """
-                Listen to this $clipSec-second audio clip.
-                Transcribe AND translate all spoken dialogue directly into natural, fluent, colloquial $directTranslateLanguage (smooth everyday spoken tone if Persian, never stiff/literal).
-                Return ONLY valid JSON array (no markdown):
-                [{"startOffsetMs": 300, "endOffsetMs": 3100, "text": "Translated cue"}]
+                Listen carefully to this $clipSec-second audio clip.
+                Transcribe AND translate ALL spoken dialogue directly into natural, fluent, colloquial $directTranslateLanguage (smooth everyday spoken tone if Persian, never stiff or literary).
+                Return ONLY a valid JSON array (no markdown):
+                [{"startOffsetMs": 300, "endOffsetMs": 3600, "text": "Translated cue"}]
                 Rules:
+                - Pacing & Length: Follow standard readable subtitle timing (roughly 2 to 5 seconds per cue, ~35 to 85 characters). Group 1 to 3 brief sentences naturally if short, OR split long speeches at natural sentence/clause pauses so no cue is a huge paragraph wall and no cue is a tiny broken half-phrase.
+                - Faithfulness (NO CENSORSHIP): Translate every word faithfully and accurately, including profanity, slang, explicit/18+ scenes, and intense dialogue using authentic natural equivalents. NEVER censor, omit, sanitize, or alter the speaker's intended meaning.
                 - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
                 - If there is no speech, return [].
             """.trimIndent()
         } else {
             """
-                Listen to this $clipSec-second audio clip.
-                Transcribe all spoken dialogue into accurate timed subtitle cues in the original spoken language.
-                Return ONLY valid JSON array (no markdown):
-                [{"startOffsetMs": 300, "endOffsetMs": 3100, "text": "Spoken cue"}]
+                Listen carefully to this $clipSec-second audio clip.
+                Transcribe ALL spoken dialogue accurately into timed subtitle cues in the original spoken language.
+                Return ONLY a valid JSON array (no markdown):
+                [{"startOffsetMs": 300, "endOffsetMs": 3600, "text": "Spoken cue"}]
                 Rules:
+                - Pacing & Length: Follow standard readable subtitle timing (roughly 2 to 5 seconds per cue, ~35 to 85 characters). Group 1 to 3 brief sentences naturally if short, OR split long speeches at natural sentence/clause pauses so no cue is a huge paragraph wall and no cue is a tiny broken half-phrase.
+                - Faithfulness (NO CENSORSHIP): Transcribe every spoken word verbatim, including profanity, slang, and adult/18+ dialogue. NEVER censor, sanitize, replace with asterisks, or omit words.
                 - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
                 - If there is no speech, return [].
             """.trimIndent()
@@ -128,9 +133,9 @@ class GeminiFailoverClient(
             pcm16kBytes = pcm16kBytes,
             restPayloadBuilder = { model, forceWav -> buildRestPayloadForModel(model, forceWav) },
             liveSystemInstruction = if (!directTranslateLanguage.isNullOrBlank()) {
-                "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage. Output only the translated dialogue."
+                "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage in standard short subtitle segments without censoring or softening any profanity or mature dialogue."
             } else {
-                "Listen to the audio and transcribe all spoken dialogue accurately in the original spoken language. Output only the spoken dialogue."
+                "Listen to the audio and transcribe all spoken dialogue accurately and verbatim in the original language, segmented cleanly into standard subtitle lines without censoring any words."
             },
             liveUserPrompt = generalPrompt,
             liveResponseModality = "TEXT",
@@ -149,7 +154,7 @@ class GeminiFailoverClient(
                 (isSttOnlyModel || cameFromRawInputTranscript)
 
             val prefix = if (!directTranslateLanguage.isNullOrBlank() && !needsPostTranslation) "ai_tl" else "ai_tr"
-            val rawCues = parseTimedCues(rawText, chunkStartMs, chunkDurationMs, prefix)
+            val rawCues = normalizeSubtitleCues(parseTimedCues(rawText, chunkStartMs, chunkDurationMs, prefix))
 
             // Composed pipeline: when user uses a dedicated STT model (gemini-3.5-transcribe /
             // gemini-3.5-transcribe-live) OR a Live model whose output came only from inputTranscription
@@ -189,21 +194,25 @@ class GeminiFailoverClient(
         val clipSec = (chunkDurationMs / 1000L).coerceAtLeast(1L)
         val generalPrompt = if (!directTranslateLanguage.isNullOrBlank()) {
             """
-                Listen to this $clipSec-second audio clip.
-                Transcribe AND translate all spoken dialogue directly into natural, fluent, colloquial $directTranslateLanguage (smooth everyday spoken tone if Persian, never stiff/literal).
-                Return ONLY valid JSON array (no markdown):
-                [{"startOffsetMs": 300, "endOffsetMs": 3100, "text": "Translated cue"}]
+                Listen carefully to this $clipSec-second audio clip.
+                Transcribe AND translate ALL spoken dialogue directly into natural, fluent, colloquial $directTranslateLanguage (smooth everyday spoken tone if Persian, never stiff or literary).
+                Return ONLY a valid JSON array (no markdown):
+                [{"startOffsetMs": 300, "endOffsetMs": 3600, "text": "Translated cue"}]
                 Rules:
+                - Pacing & Length: Follow standard readable subtitle timing (roughly 2 to 5 seconds per cue, ~35 to 85 characters). Group 1 to 3 brief sentences naturally if short, OR split long speeches at natural sentence/clause pauses so no cue is a huge paragraph wall and no cue is a tiny broken half-phrase.
+                - Faithfulness (NO CENSORSHIP): Translate every word faithfully and accurately, including profanity, slang, explicit/18+ scenes, and intense dialogue using authentic natural equivalents. NEVER censor, omit, sanitize, or alter the speaker's intended meaning.
                 - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
                 - If there is no speech, return [].
             """.trimIndent()
         } else {
             """
-                Listen to this $clipSec-second audio clip.
-                Transcribe all spoken dialogue into accurate timed subtitle cues in the original spoken language.
-                Return ONLY valid JSON array (no markdown):
-                [{"startOffsetMs": 300, "endOffsetMs": 3100, "text": "Spoken cue"}]
+                Listen carefully to this $clipSec-second audio clip.
+                Transcribe ALL spoken dialogue accurately into timed subtitle cues in the original spoken language.
+                Return ONLY a valid JSON array (no markdown):
+                [{"startOffsetMs": 300, "endOffsetMs": 3600, "text": "Spoken cue"}]
                 Rules:
+                - Pacing & Length: Follow standard readable subtitle timing (roughly 2 to 5 seconds per cue, ~35 to 85 characters). Group 1 to 3 brief sentences naturally if short, OR split long speeches at natural sentence/clause pauses so no cue is a huge paragraph wall and no cue is a tiny broken half-phrase.
+                - Faithfulness (NO CENSORSHIP): Transcribe every spoken word verbatim, including profanity, slang, and adult/18+ dialogue. NEVER censor, sanitize, replace with asterisks, or omit words.
                 - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
                 - If there is no speech, return [].
             """.trimIndent()
@@ -240,9 +249,9 @@ class GeminiFailoverClient(
                 pcm16kBytes = pcm16kBytes,
                 restPayloadBuilder = { m, forceWav -> buildRestPayloadForModel(m, forceWav) },
                 liveSystemInstruction = if (!directTranslateLanguage.isNullOrBlank()) {
-                    "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage. Output only the translated dialogue."
+                    "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage in standard short subtitle segments without censoring or softening any profanity or mature dialogue."
                 } else {
-                    "Listen to the audio and transcribe all spoken dialogue accurately in the original spoken language. Output only the spoken dialogue."
+                    "Listen to the audio and transcribe all spoken dialogue accurately and verbatim in the original language, segmented cleanly into standard subtitle lines without censoring any words."
                 },
                 liveUserPrompt = generalPrompt,
                 liveResponseModality = "TEXT",
@@ -253,7 +262,7 @@ class GeminiFailoverClient(
                 is TransportOutcome.Rest -> extractTextFromResponse(outcome.json)
                 is TransportOutcome.LiveWs -> outcome.ws.text
             }
-            val rawCues = parseTimedCues(rawText, chunkStartMs, chunkDurationMs, "ai_tr")
+            val rawCues = normalizeSubtitleCues(parseTimedCues(rawText, chunkStartMs, chunkDurationMs, "ai_tr"))
             Result.success(
                 TranscribeChunkResult(
                     cues = rawCues,
@@ -312,7 +321,10 @@ class GeminiFailoverClient(
                 }
             }
             val prompt = """
-                Translate these subtitles into natural, idiomatic, colloquial $targetLanguage (everyday spoken Iranian Persian if Persian, preserving tone and brevity).
+                Translate each subtitle cue accurately into natural, idiomatic, colloquial $targetLanguage (everyday spoken Iranian Persian if Persian).
+                Rules:
+                - Conciseness & Readability: Keep each subtitle concise and natural for on-screen reading (never inflate lines into overly long sentences).
+                - Faithfulness (NO CENSORSHIP): Translate every word faithfully including profanity, slang, and mature/18+ dialogue with natural everyday equivalents. NEVER censor, omit, sanitize, or soften meaning.
                 Return ONLY valid JSON array: [{"index": 0, "text": "..."}]
 
                 $inputJson
@@ -330,6 +342,7 @@ class GeminiFailoverClient(
                     put("temperature", 0.35)
                     put("responseMimeType", "application/json")
                 })
+                put("safetySettings", buildPermissiveSafetySettings())
             }
 
             try {
@@ -339,12 +352,14 @@ class GeminiFailoverClient(
                 if (map.isEmpty()) {
                     throw IllegalStateException("مدل ترجمه ($cleanModel) خروجی معتبری برنگرداند.")
                 }
-                val translated = chunk.mapIndexed { idx, original ->
-                    original.copy(
-                        id = "tr_${original.id}",
-                        text = map[idx]?.takeIf { it.isNotBlank() } ?: original.text
-                    )
-                }
+                val translated = normalizeSubtitleCues(
+                    chunk.mapIndexed { idx, original ->
+                        original.copy(
+                            id = "tr_${original.id}",
+                            text = map[idx]?.takeIf { it.isNotBlank() } ?: original.text
+                        )
+                    }
+                )
                 working.addAll(translated)
                 onKeyStatusChanged(apiKeyEntry.id, KeyHealthStatus.ACTIVE, null)
             } catch (ex: ApiCallException) {
@@ -418,6 +433,7 @@ class GeminiFailoverClient(
                     put("temperature", temperature)
                     put("responseMimeType", "application/json")
                 })
+                put("safetySettings", buildPermissiveSafetySettings())
             }
         }
     }
@@ -521,7 +537,10 @@ class GeminiFailoverClient(
         }
 
         val prompt = """
-            Translate these subtitles into natural, idiomatic, colloquial $targetLanguage (everyday spoken Iranian Persian if Persian, preserving tone and brevity).
+            Translate each subtitle cue accurately into natural, idiomatic, colloquial $targetLanguage (everyday spoken Iranian Persian if Persian).
+            Rules:
+            - Conciseness & Readability: Keep each subtitle concise and natural for on-screen reading (never inflate lines into overly long sentences).
+            - Faithfulness (NO CENSORSHIP): Translate every word faithfully including profanity, slang, and mature/18+ dialogue with natural everyday equivalents. NEVER censor, omit, sanitize, or soften meaning.
             Return ONLY valid JSON array: [{"index": 0, "text": "..."}]
 
             $inputJson
@@ -539,6 +558,7 @@ class GeminiFailoverClient(
                 put("temperature", 0.35)
                 put("responseMimeType", "application/json")
             })
+            put("safetySettings", buildPermissiveSafetySettings())
         }
 
         return executeRestWithFailover(AiTaskType.SUBTITLE_TRANSLATE, settings, payload)
@@ -548,12 +568,14 @@ class GeminiFailoverClient(
                 if (map.isEmpty() && cues.isNotEmpty()) {
                     throw IllegalStateException("مدل ترجمه (${meta.modelUsed}) خروجی معتبری برنگرداند.")
                 }
-                val translated = cues.mapIndexed { idx, original ->
-                    original.copy(
-                        id = "tr_${original.id}",
-                        text = map[idx]?.takeIf { it.isNotBlank() } ?: original.text
-                    )
-                }
+                val translated = normalizeSubtitleCues(
+                    cues.mapIndexed { idx, original ->
+                        original.copy(
+                            id = "tr_${original.id}",
+                            text = map[idx]?.takeIf { it.isNotBlank() } ?: original.text
+                        )
+                    }
+                )
                 translated to meta
             }
     }
@@ -853,9 +875,12 @@ class GeminiFailoverClient(
         if (model in noAudioTranscribeConfigModels) {
             effectivePayload = stripGenConfigField(effectivePayload, "audioTranscriptionConfig")
         }
+        if (model in noSafetySettingsModels) {
+            effectivePayload.remove("safetySettings")
+        }
 
         var lastException: ApiCallException? = null
-        for (attempt in 0 until 4) {
+        for (attempt in 0 until 5) {
             try {
                 return executeRestRequest(apiKey, model, effectivePayload)
             } catch (ex: ApiCallException) {
@@ -869,6 +894,11 @@ class GeminiFailoverClient(
                 val genCfg = effectivePayload.optJSONObject("generationConfig")
                 val isInvalidArgHint = "invalid" in lower || "argument" in lower || "unknown" in lower
                 when {
+                    effectivePayload.has("safetySettings") &&
+                        ("safety" in lower || "harm" in lower || "threshold" in lower) -> {
+                        noSafetySettingsModels.add(model)
+                        effectivePayload = JSONObject(effectivePayload.toString()).apply { remove("safetySettings") }
+                    }
                     genCfg?.has("thinkingConfig") == true &&
                         ("thinking" in lower || "budget" in lower || "level" in lower || isInvalidArgHint) -> {
                         noThinkingSupportModels.add(model)
@@ -882,6 +912,10 @@ class GeminiFailoverClient(
                     genCfg?.has("responseMimeType") == true &&
                         ("responsemimetype" in lower || "response_mime_type" in lower || "json" in lower || isInvalidArgHint) -> {
                         effectivePayload = stripGenConfigField(effectivePayload, "responseMimeType")
+                    }
+                    effectivePayload.has("safetySettings") && isInvalidArgHint -> {
+                        noSafetySettingsModels.add(model)
+                        effectivePayload = JSONObject(effectivePayload.toString()).apply { remove("safetySettings") }
                     }
                     else -> throw ex
                 }
@@ -1153,6 +1187,189 @@ class GeminiFailoverClient(
                 .removePrefix("```")
                 .removeSuffix("```")
                 .trim()
+        }
+
+        fun buildPermissiveSafetySettings(): JSONArray {
+            val categories = listOf(
+                "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "HARM_CATEGORY_DANGEROUS_CONTENT"
+            )
+            return JSONArray().apply {
+                for (cat in categories) {
+                    put(JSONObject().apply {
+                        put("category", cat)
+                        put("threshold", "BLOCK_NONE")
+                    })
+                }
+            }
+        }
+
+        /**
+         * Ensures generated or translated subtitles stay balanced and readable:
+         * - Preserves 1-3 short sentences together cleanly up to ~88 characters.
+         * - Splits overly long monologue cues at sentence or clause boundaries without producing tiny half-cut fragments.
+         */
+        fun normalizeSubtitleCues(
+            cues: List<SubtitleCue>,
+            maxCharsPerCue: Int = 88,
+            minPartChars: Int = 22
+        ): List<SubtitleCue> {
+            if (cues.isEmpty()) return emptyList()
+            val out = mutableListOf<SubtitleCue>()
+
+            for (cue in cues) {
+                val cleanText = cue.text.replace(Regex("\\s+"), " ").trim()
+                if (cleanText.isEmpty()) continue
+                val totalDur = (cue.endMs - cue.startMs).coerceAtLeast(1000L)
+
+                if (cleanText.length <= maxCharsPerCue) {
+                    out.add(cue.copy(text = cleanText))
+                    continue
+                }
+
+                // 1. Split by sentence punctuation first and group short adjacent sentences (up to maxCharsPerCue)
+                val sentenceUnits = cleanText.split(Regex("(?<=[.!?؟…])\\s+"))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+
+                val balancedParts = mutableListOf<String>()
+                var currentGroup = StringBuilder()
+
+                fun flushGroup() {
+                    if (currentGroup.isNotEmpty()) {
+                        balancedParts.add(currentGroup.toString().trim())
+                        currentGroup.clear()
+                    }
+                }
+
+                for (unit in sentenceUnits) {
+                    if (unit.length > maxCharsPerCue) {
+                        flushGroup()
+                        balancedParts.addAll(splitOversizedSentence(unit, maxCharsPerCue, minPartChars))
+                    } else if (currentGroup.isEmpty()) {
+                        currentGroup.append(unit)
+                    } else if (currentGroup.length + 1 + unit.length <= maxCharsPerCue) {
+                        currentGroup.append(' ').append(unit)
+                    } else {
+                        flushGroup()
+                        currentGroup.append(unit)
+                    }
+                }
+                flushGroup()
+
+                // Merge any accidental short trailing fragment back into the previous segment if reasonable
+                if (balancedParts.size >= 2 && balancedParts.last().length < minPartChars) {
+                    val tail = balancedParts.removeAt(balancedParts.lastIndex)
+                    balancedParts[balancedParts.lastIndex] = "${balancedParts.last()} $tail"
+                }
+
+                if (balancedParts.size <= 1) {
+                    out.add(cue.copy(text = balancedParts.firstOrNull() ?: cleanText))
+                } else {
+                    val totalChars = balancedParts.sumOf { it.length }.coerceAtLeast(1)
+                    var cursorMs = cue.startMs
+                    balancedParts.forEachIndexed { idx, part ->
+                        val partDur = if (idx == balancedParts.lastIndex) {
+                            (cue.endMs - cursorMs).coerceAtLeast(900L)
+                        } else {
+                            ((totalDur * part.length.toLong()) / totalChars).coerceAtLeast(1100L)
+                        }
+                        val partEnd = if (idx == balancedParts.lastIndex) {
+                            maxOf(cue.endMs, cursorMs + partDur)
+                        } else {
+                            minOf(cue.endMs - (balancedParts.size - 1 - idx) * 600L, cursorMs + partDur)
+                                .coerceAtLeast(cursorMs + 800L)
+                        }
+                        out.add(
+                            SubtitleCue(
+                                id = "${cue.id}_p$idx",
+                                startMs = cursorMs,
+                                endMs = partEnd,
+                                text = part
+                            )
+                        )
+                        cursorMs = partEnd
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun splitOversizedSentence(
+            sentence: String,
+            maxChars: Int,
+            minPartChars: Int
+        ): List<String> {
+            val clauses = sentence.split(Regex("(?<=[,،;:\\-])\\s+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            val pieces = mutableListOf<String>()
+            val buf = StringBuilder()
+
+            fun flushBuf() {
+                if (buf.isNotEmpty()) {
+                    pieces.add(buf.toString().trim())
+                    buf.clear()
+                }
+            }
+
+            for (clause in clauses) {
+                if (clause.length > maxChars) {
+                    flushBuf()
+                    pieces.addAll(splitByWordCountTarget(clause, maxChars, minPartChars))
+                } else if (buf.isEmpty()) {
+                    buf.append(clause)
+                } else if (buf.length + 1 + clause.length <= maxChars) {
+                    buf.append(' ').append(clause)
+                } else {
+                    flushBuf()
+                    buf.append(clause)
+                }
+            }
+            flushBuf()
+
+            if (pieces.size >= 2 && pieces.last().length < minPartChars) {
+                val tail = pieces.removeAt(pieces.lastIndex)
+                pieces[pieces.lastIndex] = "${pieces.last()} $tail"
+            }
+            return pieces.ifEmpty { listOf(sentence) }
+        }
+
+        private fun splitByWordCountTarget(
+            text: String,
+            maxChars: Int,
+            minPartChars: Int
+        ): List<String> {
+            val words = text.split(' ').filter { it.isNotBlank() }
+            if (words.size <= 3) return listOf(text)
+
+            val chunkCount = ((text.length + maxChars - 1) / maxChars).coerceAtLeast(2)
+            val targetLen = (text.length / chunkCount).coerceIn(minPartChars, maxChars)
+            val parts = mutableListOf<String>()
+            val cur = StringBuilder()
+
+            for (w in words) {
+                if (cur.isEmpty()) {
+                    cur.append(w)
+                } else if (cur.length + 1 + w.length <= targetLen || parts.size == chunkCount - 1) {
+                    cur.append(' ').append(w)
+                } else {
+                    parts.add(cur.toString())
+                    cur.clear()
+                    cur.append(w)
+                }
+            }
+            if (cur.isNotEmpty()) {
+                parts.add(cur.toString())
+            }
+            if (parts.size >= 2 && parts.last().length < minPartChars) {
+                val tail = parts.removeAt(parts.lastIndex)
+                parts[parts.lastIndex] = "${parts.last()} $tail"
+            }
+            return parts
         }
     }
 }

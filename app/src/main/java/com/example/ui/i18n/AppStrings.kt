@@ -197,7 +197,14 @@ data class AppStrings(
     val layerPositionUp: String,
     val layerPositionDown: String,
     val downloadSrtLabel: String,
-    val playerEnginePoolStatus: (Int, Int) -> String
+    val playerEnginePoolStatus: (Int, Int) -> String,
+    val studioDownloadOriginalSrt: String,
+    val studioDownloadTranslatedSrt: String,
+    val studioConfirmStopTitle: String,
+    val studioConfirmStopBody: String,
+    val studioConfirmDeleteTitle: String,
+    val studioConfirmDeleteBody: String,
+    val confirmAction: String
 )
 
 fun stringsFor(lang: AppLanguage): AppStrings {
@@ -373,7 +380,14 @@ private val EnglishStrings = AppStrings(
     layerPositionUp = "Higher",
     layerPositionDown = "Lower",
     downloadSrtLabel = "Save .srt",
-    playerEnginePoolStatus = { active, total -> "5m Lookahead • $active/$total engines" }
+    playerEnginePoolStatus = { active, total -> "5m Lookahead • $active/$total engines" },
+    studioDownloadOriginalSrt = "Original (.srt)",
+    studioDownloadTranslatedSrt = "Translated (.srt)",
+    studioConfirmStopTitle = "Stop Processing?",
+    studioConfirmStopBody = "Are you sure you want to completely stop this subtitle job?",
+    studioConfirmDeleteTitle = "Delete Job?",
+    studioConfirmDeleteBody = "Are you sure you want to remove this job and its generated subtitles from Studio?",
+    confirmAction = "Confirm"
 )
 
 private val PersianStrings = AppStrings(
@@ -536,7 +550,14 @@ private val PersianStrings = AppStrings(
     layerPositionUp = "بالاتر",
     layerPositionDown = "پایین‌تر",
     downloadSrtLabel = "ذخیره زیرنویس (.srt)",
-    playerEnginePoolStatus = { active, total -> "پیش‌پردازش ۵ دقیقه • $active/$total موتور" }
+    playerEnginePoolStatus = { active, total -> "پیش‌پردازش ۵ دقیقه • $active/$total موتور" },
+    studioDownloadOriginalSrt = "دانلود اصلی (.srt)",
+    studioDownloadTranslatedSrt = "دانلود فارسی/ترجمه (.srt)",
+    studioConfirmStopTitle = "توقف کامل پردازش؟",
+    studioConfirmStopBody = "آیا مطمئن هستید که می‌خواهید ساخت زیرنویس این ویدیو را متوقف کنید؟",
+    studioConfirmDeleteTitle = "حذف از استودیو؟",
+    studioConfirmDeleteBody = "آیا مطمئن هستید که می‌خواهید این مورد و زیرنویس‌های ساخته‌شده آن را حذف کنید؟",
+    confirmAction = "بله، مطمئنم"
 )
 
 private val ArabicStrings = AppStrings(
@@ -699,7 +720,14 @@ private val ArabicStrings = AppStrings(
     layerPositionUp = "أعلى",
     layerPositionDown = "أسفل",
     downloadSrtLabel = "حفظ .srt",
-    playerEnginePoolStatus = { active, total -> "تجهيز مسبق 5د • $active/$total محرك" }
+    playerEnginePoolStatus = { active, total -> "تجهيز مسبق 5د • $active/$total محرك" },
+    studioDownloadOriginalSrt = "النص الأصلي (.srt)",
+    studioDownloadTranslatedSrt = "الترجمة (.srt)",
+    studioConfirmStopTitle = "إيقاف المعالجة بالكامل؟",
+    studioConfirmStopBody = "هل أنت متأكد من رغبتك في إيقاف معالجة هذا الفيديو نهائياً؟",
+    studioConfirmDeleteTitle = "حذف المهمة؟",
+    studioConfirmDeleteBody = "هل أنت متأكد من رغبتك في حذف هذه المهمة وترجماتها من الاستوديو؟",
+    confirmAction = "تأكيد"
 )
 
 private val FrenchStrings = AppStrings(
@@ -862,7 +890,14 @@ private val FrenchStrings = AppStrings(
     layerPositionUp = "Monter",
     layerPositionDown = "Descendre",
     downloadSrtLabel = "Enregistrer .srt",
-    playerEnginePoolStatus = { active, total -> "Précharge 5m • $active/$total moteurs" }
+    playerEnginePoolStatus = { active, total -> "Précharge 5m • $active/$total moteurs" },
+    studioDownloadOriginalSrt = "Original (.srt)",
+    studioDownloadTranslatedSrt = "Traduction (.srt)",
+    studioConfirmStopTitle = "Arrêter le traitement ?",
+    studioConfirmStopBody = "Voulez-vous vraiment arrêter complètement la génération de sous-titres ?",
+    studioConfirmDeleteTitle = "Supprimer la tâche ?",
+    studioConfirmDeleteBody = "Voulez-vous vraiment supprimer cette tâche et ses sous-titres du Studio ?",
+    confirmAction = "Confirmer"
 )
 
 private val SpanishStrings = AppStrings(
@@ -1025,5 +1060,12 @@ private val SpanishStrings = AppStrings(
     layerPositionUp = "Subir",
     layerPositionDown = "Bajar",
     downloadSrtLabel = "Guardar .srt",
-    playerEnginePoolStatus = { active, total -> "Prebúfer 5m • $active/$total motores" }
+    playerEnginePoolStatus = { active, total -> "Prebúfer 5m • $active/$total motores" },
+    studioDownloadOriginalSrt = "Original (.srt)",
+    studioDownloadTranslatedSrt = "Traducción (.srt)",
+    studioConfirmStopTitle = "¿Detener el proceso?",
+    studioConfirmStopBody = "¿Seguro que deseas detener por completo la generación de subtítulos?",
+    studioConfirmDeleteTitle = "¿Eliminar tarea?",
+    studioConfirmDeleteBody = "¿Seguro que deseas eliminar esta tarea y sus subtítulos del Estudio?",
+    confirmAction = "Confirmar"
 )

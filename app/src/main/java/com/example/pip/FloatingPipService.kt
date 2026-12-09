@@ -187,6 +187,7 @@ class FloatingPipService : Service() {
         layoutParams = params
 
         val root = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 18.dp().toFloat()
@@ -211,6 +212,7 @@ class FloatingPipService : Service() {
         val style = data.subtitleStyle
         val subText = TextView(this).apply {
             gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_LOCALE
             setTextColor(style.textColorArgb)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, (style.fontSizeSp * 0.66f).coerceIn(11f, 19f))
             setPadding(8.dp(), 3.dp(), 8.dp(), 3.dp())
@@ -245,12 +247,14 @@ class FloatingPipService : Service() {
 
         // Top row: Title + Expand + Close
         val topBar = LinearLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(10.dp(), 6.dp(), 6.dp(), 6.dp())
         }
         val titleTv = TextView(this).apply {
             text = data.videoTitle
+            textDirection = View.TEXT_DIRECTION_LOCALE
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             isSingleLine = true
@@ -280,8 +284,9 @@ class FloatingPipService : Service() {
             )
         )
 
-        // Center transport row: -15s, Play/Pause, +15s
+        // Center transport row: -15s (left), Play/Pause (center), +15s (right)
         val centerRow = LinearLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }

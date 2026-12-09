@@ -103,6 +103,8 @@ fun StudioScreen(
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
 
     var showLibraryPicker by remember { mutableStateOf(false) }
+    var pendingStopJob by remember { mutableStateOf<StudioJob?>(null) }
+    var pendingDeleteJob by remember { mutableStateOf<StudioJob?>(null) }
 
     val needsNotifPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     var hasNotifPermission by remember {
@@ -457,9 +459,10 @@ fun StudioScreen(
                             viewModel.resumeJob(job.id)
                         },
                         onPause = { viewModel.pauseJob(job.id) },
-                        onStop = { viewModel.cancelJob(job.id) },
-                        onDownload = { viewModel.downloadJobSubtitles(job) },
-                        onDelete = { viewModel.deleteJob(job.id) }
+                        onStop = { pendingStopJob = job },
+                        onDownloadOriginal = { viewModel.downloadOriginalSubtitles(job) },
+                        onDownloadTranslated = { viewModel.downloadTranslatedSubtitles(job) },
+                        onDelete = { pendingDeleteJob = job }
                     )
                 }
             }
@@ -521,6 +524,53 @@ fun StudioScreen(
             }
         )
     }
+    pendingStopJob?.let { targetJob ->
+        AlertDialog(
+            onDismissRequest = { pendingStopJob = null },
+            title = { Text(strings.studioConfirmStopTitle) },
+            text = { Text("${strings.studioConfirmStopBody}\n\n${targetJob.videoTitle}") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.cancelJob(targetJob.id)
+                        pendingStopJob = null
+                    },
+                    modifier = Modifier.testTag("confirm_stop_job_button")
+                ) {
+                    Text(strings.confirmAction, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingStopJob = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    pendingDeleteJob?.let { targetJob ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteJob = null },
+            title = { Text(strings.studioConfirmDeleteTitle) },
+            text = { Text("${strings.studioConfirmDeleteBody}\n\n${targetJob.videoTitle}") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteJob(targetJob.id)
+                        pendingDeleteJob = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_job_button")
+                ) {
+                    Text(strings.confirmAction, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteJob = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -530,7 +580,8 @@ private fun StudioJobCard(
     onResume: () -> Unit,
     onPause: () -> Unit,
     onStop: () -> Unit,
-    onDownload: () -> Unit,
+    onDownloadOriginal: () -> Unit,
+    onDownloadTranslated: () -> Unit,
     onDelete: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -681,16 +732,28 @@ private fun StudioJobCard(
                     }
                 }
 
-                val hasAnyCues = job.transcribedCues.isNotEmpty() || job.translatedCues.isNotEmpty()
                 OutlinedButton(
-                    onClick = onDownload,
-                    enabled = hasAnyCues,
+                    onClick = onDownloadOriginal,
+                    enabled = job.transcribedCues.isNotEmpty(),
                     shape = CircleShape,
-                    modifier = Modifier.testTag("studio_download_${job.id}")
+                    modifier = Modifier.testTag("studio_download_original_${job.id}")
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(strings.studioDownloadSrt, maxLines = 1, softWrap = false)
+                    Text(strings.studioDownloadOriginalSrt, maxLines = 1, softWrap = false)
+                }
+
+                if (job.translateEnabled || job.translatedCues.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onDownloadTranslated,
+                        enabled = job.translatedCues.isNotEmpty(),
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("studio_download_translated_${job.id}")
+                    ) {
+                        Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(strings.studioDownloadTranslatedSrt, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
