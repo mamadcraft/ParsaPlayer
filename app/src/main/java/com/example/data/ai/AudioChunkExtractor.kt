@@ -6,10 +6,13 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -25,6 +28,37 @@ data class AudioPayload(
 object AudioChunkExtractor {
 
     private const val TARGET_SAMPLE_RATE = 16000
+    private val decoderSemaphore = Semaphore(2)
+
+    suspend fun extractDurationMs(context: Context, uri: Uri): Long = withContext(Dispatchers.IO) {
+        val fromRetriever = runCatching {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrDefault(0L)
+        if (fromRetriever > 0L) return@withContext fromRetriever
+
+        runCatching {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, uri, null)
+                var maxUs = 0L
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        maxUs = maxOf(maxUs, fmt.getLong(MediaFormat.KEY_DURATION))
+                    }
+                }
+                maxUs / 1000L
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }.getOrDefault(0L)
+    }
 
     /**
      * Extracts raw 16kHz Mono 16-bit PCM bytes for a video time window.
@@ -35,10 +69,11 @@ object AudioChunkExtractor {
         startMs: Long,
         durationMs: Long
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
-        runCatching {
-            val extractor = MediaExtractor()
-            var codec: MediaCodec? = null
-            try {
+        decoderSemaphore.withPermit {
+            runCatching {
+                val extractor = MediaExtractor()
+                var codec: MediaCodec? = null
+                try {
                 extractor.setDataSource(context, uri, null)
                 var audioTrackIndex = -1
                 var audioFormat: MediaFormat? = null
@@ -153,6 +188,7 @@ object AudioChunkExtractor {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
                 runCatching { extractor.release() }
+            }
             }
         }
     }

@@ -18,8 +18,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Refresh
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.EmbeddedTrackOption
 import com.example.data.model.SubtitleFontOption
-import com.example.data.model.SubtitleSourceType
+import com.example.data.model.SubtitleLayerType
 import com.example.data.model.SubtitleStyleConfig
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidGlassPill
@@ -57,10 +61,13 @@ fun SubtitleSettingsSheet(
     uiState: PlayerUiState,
     subtitleStyle: SubtitleStyleConfig,
     onDismiss: () -> Unit,
-    onSelectSource: (SubtitleSourceType) -> Unit,
+    onToggleLayer: (SubtitleLayerType) -> Unit,
+    onMoveLayer: (SubtitleLayerType, Int) -> Unit,
+    onClearLayers: () -> Unit,
     onSelectEmbeddedTrack: (EmbeddedTrackOption) -> Unit,
     onPickExternalSubtitle: () -> Unit,
     onClearAiCache: () -> Unit,
+    onDownloadSrt: () -> Unit,
     onUpdateStyle: (SubtitleStyleConfig) -> Unit,
     onNudgeOffsetMs: (Long) -> Unit,
     onResetOffset: () -> Unit,
@@ -85,6 +92,13 @@ fun SubtitleSettingsSheet(
         0x00000000
     )
 
+    fun labelForLayer(layer: SubtitleLayerType): String = when (layer) {
+        SubtitleLayerType.EMBEDDED -> strings.embeddedSub
+        SubtitleLayerType.EXTERNAL -> uiState.externalSubTitleName ?: strings.externalSub
+        SubtitleLayerType.AI_TRANSCRIBED -> strings.aiTranscript
+        SubtitleLayerType.AI_TRANSLATED -> strings.aiTranslated
+    }
+
     PartialGlassOverlayPanel(
         visible = visible,
         title = strings.subtitlesHeader,
@@ -100,11 +114,18 @@ fun SubtitleSettingsSheet(
             )
         }
     ) {
-        // Source switcher
-        Text(
-            text = strings.activeSource,
-            style = MaterialTheme.typography.labelLarge.copy(color = Color(0xFFE2E8F0))
-        )
+        // Multi-layer source toggles
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = strings.activeSource,
+                style = MaterialTheme.typography.labelLarge.copy(color = Color(0xFFE2E8F0))
+            )
+            Text(
+                text = strings.tapSourceHint,
+                style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF94A3B8))
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -113,52 +134,141 @@ fun SubtitleSettingsSheet(
         ) {
             LiquidGlassPill(
                 text = strings.off,
-                onClick = { onSelectSource(SubtitleSourceType.OFF) },
-                isActive = uiState.subtitleSource == SubtitleSourceType.OFF,
-                darkOverlay = true
+                onClick = onClearLayers,
+                isActive = uiState.enabledSubtitleLayers.isEmpty(),
+                darkOverlay = true,
+                modifier = Modifier.testTag("subtitle_layer_off_pill")
             )
             if (uiState.embeddedSubtitleTracks.isNotEmpty()) {
                 LiquidGlassPill(
                     text = "${strings.embeddedSub} (${uiState.embeddedSubtitleTracks.size})",
-                    onClick = { onSelectSource(SubtitleSourceType.EMBEDDED) },
-                    isActive = uiState.subtitleSource == SubtitleSourceType.EMBEDDED,
-                    darkOverlay = true
+                    onClick = { onToggleLayer(SubtitleLayerType.EMBEDDED) },
+                    isActive = SubtitleLayerType.EMBEDDED in uiState.enabledSubtitleLayers,
+                    darkOverlay = true,
+                    modifier = Modifier.testTag("subtitle_layer_embedded_pill")
                 )
             }
             if (uiState.externalCues.isNotEmpty()) {
                 LiquidGlassPill(
                     text = uiState.externalSubTitleName ?: strings.externalSub,
-                    onClick = { onSelectSource(SubtitleSourceType.EXTERNAL) },
-                    isActive = uiState.subtitleSource == SubtitleSourceType.EXTERNAL,
-                    darkOverlay = true
+                    onClick = { onToggleLayer(SubtitleLayerType.EXTERNAL) },
+                    isActive = SubtitleLayerType.EXTERNAL in uiState.enabledSubtitleLayers,
+                    darkOverlay = true,
+                    modifier = Modifier.testTag("subtitle_layer_external_pill")
                 )
             }
             if (uiState.aiTranscribedCues.isNotEmpty()) {
                 LiquidGlassPill(
                     text = "${strings.aiTranscript} (${uiState.aiTranscribedCues.size})",
-                    onClick = { onSelectSource(SubtitleSourceType.AI_TRANSCRIBED) },
-                    isActive = uiState.subtitleSource == SubtitleSourceType.AI_TRANSCRIBED,
-                    darkOverlay = true
+                    onClick = { onToggleLayer(SubtitleLayerType.AI_TRANSCRIBED) },
+                    isActive = SubtitleLayerType.AI_TRANSCRIBED in uiState.enabledSubtitleLayers,
+                    darkOverlay = true,
+                    modifier = Modifier.testTag("subtitle_layer_ai_tr_pill")
                 )
             }
             if (uiState.aiTranslatedCues.isNotEmpty()) {
                 LiquidGlassPill(
                     text = "${strings.aiTranslated} (${uiState.aiTranslatedCues.size})",
-                    onClick = { onSelectSource(SubtitleSourceType.AI_TRANSLATED) },
-                    isActive = uiState.subtitleSource == SubtitleSourceType.AI_TRANSLATED,
-                    darkOverlay = true
+                    onClick = { onToggleLayer(SubtitleLayerType.AI_TRANSLATED) },
+                    isActive = SubtitleLayerType.AI_TRANSLATED in uiState.enabledSubtitleLayers,
+                    darkOverlay = true,
+                    modifier = Modifier.testTag("subtitle_layer_ai_tl_pill")
                 )
             }
         }
 
-        if (uiState.aiTranscribedCues.isNotEmpty() || uiState.aiTranslatedCues.isNotEmpty()) {
-            LiquidGlassPill(
-                text = strings.clearAiCache,
-                icon = Icons.Rounded.DeleteSweep,
-                onClick = onClearAiCache,
-                darkOverlay = true,
-                modifier = Modifier.testTag("clear_ai_sub_cache_button")
-            )
+        // Top -> Bottom display ordering for active simultaneous layers
+        if (uiState.enabledSubtitleLayers.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = strings.activeLayersTitle,
+                    style = MaterialTheme.typography.labelLarge.copy(color = Color(0xFFE2E8F0))
+                )
+                uiState.enabledSubtitleLayers.forEachIndexed { idx, layer ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${idx + 1}. ${labelForLayer(layer)}",
+                            style = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onMoveLayer(layer, -1) },
+                                enabled = idx > 0,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("move_layer_up_${layer.name}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowUpward,
+                                    contentDescription = strings.layerPositionUp,
+                                    tint = if (idx > 0) Color.White else Color.White.copy(alpha = 0.25f)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onMoveLayer(layer, +1) },
+                                enabled = idx < uiState.enabledSubtitleLayers.lastIndex,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("move_layer_down_${layer.name}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDownward,
+                                    contentDescription = strings.layerPositionDown,
+                                    tint = if (idx < uiState.enabledSubtitleLayers.lastIndex) {
+                                        Color.White
+                                    } else {
+                                        Color.White.copy(alpha = 0.25f)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val hasExportableCues = uiState.aiTranscribedCues.isNotEmpty() ||
+            uiState.aiTranslatedCues.isNotEmpty() ||
+            uiState.externalCues.isNotEmpty()
+        if (hasExportableCues || uiState.aiTranscribedCues.isNotEmpty() || uiState.aiTranslatedCues.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hasExportableCues) {
+                    LiquidGlassPill(
+                        text = strings.downloadSrtLabel,
+                        icon = Icons.Rounded.Download,
+                        onClick = onDownloadSrt,
+                        isActive = true,
+                        darkOverlay = true,
+                        modifier = Modifier.testTag("download_player_srt_button")
+                    )
+                }
+                if (uiState.aiTranscribedCues.isNotEmpty() || uiState.aiTranslatedCues.isNotEmpty()) {
+                    LiquidGlassPill(
+                        text = strings.clearAiCache,
+                        icon = Icons.Rounded.DeleteSweep,
+                        onClick = onClearAiCache,
+                        darkOverlay = true,
+                        modifier = Modifier.testTag("clear_ai_sub_cache_button")
+                    )
+                }
+            }
         }
 
         // Embedded tracks
@@ -169,7 +279,7 @@ fun SubtitleSettingsSheet(
                     style = MaterialTheme.typography.labelLarge.copy(color = Color(0xFFE2E8F0))
                 )
                 uiState.embeddedSubtitleTracks.forEach { track ->
-                    val selected = track.isSelected && uiState.subtitleSource == SubtitleSourceType.EMBEDDED
+                    val selected = track.isSelected && SubtitleLayerType.EMBEDDED in uiState.enabledSubtitleLayers
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -318,7 +428,7 @@ fun SubtitleSettingsSheet(
             style = MaterialTheme.typography.labelLarge.copy(color = Color(0xFFE2E8F0))
         )
 
-        if (uiState.activeSubtitleText.isBlank()) {
+        if (uiState.renderedSubtitleLayers.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -87,6 +87,8 @@ import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.NeumorphicIconOrb
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.player.formatTime
+import com.example.ui.studio.MainNavTab
+import com.example.ui.studio.ParsaMainBottomBar
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,7 +96,8 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenVideo: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenStudio: () -> Unit
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -222,6 +225,13 @@ fun HomeScreen(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent
                 )
+            )
+        },
+        bottomBar = {
+            ParsaMainBottomBar(
+                currentTab = MainNavTab.LIBRARY,
+                onSelectLibrary = {},
+                onSelectStudio = onOpenStudio
             )
         },
         containerColor = MaterialTheme.colorScheme.background

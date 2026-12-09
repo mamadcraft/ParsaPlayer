@@ -155,6 +155,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         saveTaskModels(task, list)
     }
 
+    fun renameModelInTask(task: AiTaskType, index: Int, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val list = settings.value.modelPriorities.modelsFor(task).toMutableList()
+        if (index !in list.indices) return
+        if (list.withIndex().any { (i, existing) -> i != index && existing == clean }) return
+        list[index] = clean
+        saveTaskModels(task, list)
+    }
+
     fun removeModelFromTask(task: AiTaskType, modelName: String) {
         val list = settings.value.modelPriorities.modelsFor(task).filterNot { it == modelName }
         if (list.isNotEmpty()) {
@@ -170,10 +180,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setDefaultTargetLanguage(lang: String) {
         viewModelScope.launch { repository.setDefaultTargetLanguage(lang) }
-    }
-
-    fun setChunkDurationSec(sec: Int) {
-        viewModelScope.launch { repository.setChunkDurationSec(sec) }
     }
 
     private fun saveTaskModels(task: AiTaskType, list: List<String>) {

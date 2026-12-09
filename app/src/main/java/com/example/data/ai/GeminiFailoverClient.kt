@@ -41,9 +41,10 @@ class GeminiFailoverClient(
     private val onKeyStatusChanged: (keyId: String, status: KeyHealthStatus, error: String?) -> Unit
 ) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(110, TimeUnit.SECONDS)
         .build()
 
     private val liveWsClient = GeminiLiveWebSocketClient(client)
@@ -113,50 +114,12 @@ class GeminiFailoverClient(
             } else {
                 cachedCompressedPayload ?: compressedRestAudioProvider().also { cachedCompressedPayload = it }
             }
-            val base64Rest = Base64.encodeToString(restAudio.bytes, Base64.NO_WRAP)
-
-            return if (isDedicatedTranscribeModel(model)) {
-                // Dedicated Gemini 3.5 Transcribe REST schema (no prompt, no thinkingConfig, no JSON mode)
-                JSONObject().apply {
-                    put("contents", JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("parts", JSONArray().apply {
-                                put(JSONObject().apply {
-                                    put("inlineData", JSONObject().apply {
-                                        put("mimeType", restAudio.mimeType)
-                                        put("data", base64Rest)
-                                    })
-                                })
-                            })
-                        })
-                    })
-                    if (model !in noAudioTranscribeConfigModels) {
-                        put("generationConfig", JSONObject().apply {
-                            put("audioTranscriptionConfig", JSONObject())
-                        })
-                    }
-                }
-            } else {
-                JSONObject().apply {
-                    put("contents", JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("parts", JSONArray().apply {
-                                put(JSONObject().put("text", generalPrompt))
-                                put(JSONObject().apply {
-                                    put("inlineData", JSONObject().apply {
-                                        put("mimeType", restAudio.mimeType)
-                                        put("data", base64Rest)
-                                    })
-                                })
-                            })
-                        })
-                    })
-                    put("generationConfig", JSONObject().apply {
-                        put("temperature", if (directTranslateLanguage.isNullOrBlank()) 0.1 else 0.3)
-                        put("responseMimeType", "application/json")
-                    })
-                }
-            }
+            return buildAudioRestPayload(
+                model = model,
+                restAudio = restAudio,
+                generalPrompt = generalPrompt,
+                temperature = if (directTranslateLanguage.isNullOrBlank()) 0.1 else 0.3
+            )
         }
 
         val audioResult = executeAudioTaskWithFailover(
@@ -211,6 +174,251 @@ class GeminiFailoverClient(
             }
 
             TranscribeChunkResult(cues = rawCues, meta = meta)
+        }
+    }
+
+    suspend fun transcribeChunkOnEngine(
+        pcm16kBytes: ByteArray,
+        compressedRestAudioProvider: suspend () -> AudioPayload,
+        chunkStartMs: Long,
+        chunkDurationMs: Long,
+        apiKeyEntry: ApiKeyEntry,
+        model: String,
+        directTranslateLanguage: String? = null
+    ): Result<TranscribeChunkResult> = withContext(Dispatchers.IO) {
+        val clipSec = (chunkDurationMs / 1000L).coerceAtLeast(1L)
+        val generalPrompt = if (!directTranslateLanguage.isNullOrBlank()) {
+            """
+                Listen to this $clipSec-second audio clip.
+                Transcribe AND translate all spoken dialogue directly into natural, fluent, colloquial $directTranslateLanguage (smooth everyday spoken tone if Persian, never stiff/literal).
+                Return ONLY valid JSON array (no markdown):
+                [{"startOffsetMs": 300, "endOffsetMs": 3100, "text": "Translated cue"}]
+                Rules:
+                - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
+                - If there is no speech, return [].
+            """.trimIndent()
+        } else {
+            """
+                Listen to this $clipSec-second audio clip.
+                Transcribe all spoken dialogue into accurate timed subtitle cues in the original spoken language.
+                Return ONLY valid JSON array (no markdown):
+                [{"startOffsetMs": 300, "endOffsetMs": 3100, "text": "Spoken cue"}]
+                Rules:
+                - startOffsetMs and endOffsetMs in ms relative to clip start (0 to $chunkDurationMs).
+                - If there is no speech, return [].
+            """.trimIndent()
+        }
+
+        var cachedCompressedPayload: AudioPayload? = null
+        var cachedWavPayload: AudioPayload? = null
+        suspend fun buildRestPayloadForModel(targetModel: String, forceWav: Boolean): JSONObject {
+            val restAudio = if (forceWav) {
+                cachedWavPayload ?: AudioPayload(
+                    mimeType = "audio/wav",
+                    bytes = AudioChunkExtractor.wrapPcmAsWav(pcm16kBytes, 16_000, 1, 16)
+                ).also { cachedWavPayload = it }
+            } else {
+                cachedCompressedPayload ?: compressedRestAudioProvider().also { cachedCompressedPayload = it }
+            }
+            return buildAudioRestPayload(
+                model = targetModel,
+                restAudio = restAudio,
+                generalPrompt = generalPrompt,
+                temperature = if (directTranslateLanguage.isNullOrBlank()) 0.1 else 0.3
+            )
+        }
+
+        val apiKey = apiKeyEntry.key.trim()
+        val cleanModel = model.trim()
+        val transport = detectModelTransportFast(cleanModel, apiKey)
+
+        try {
+            val outcome = executeWithTransportAndAutoFallback(
+                apiKey = apiKey,
+                model = cleanModel,
+                preferredTransport = transport,
+                pcm16kBytes = pcm16kBytes,
+                restPayloadBuilder = { m, forceWav -> buildRestPayloadForModel(m, forceWav) },
+                liveSystemInstruction = if (!directTranslateLanguage.isNullOrBlank()) {
+                    "Listen to the audio and transcribe & translate all spoken dialogue concisely into natural, colloquial $directTranslateLanguage. Output only the translated dialogue."
+                } else {
+                    "Listen to the audio and transcribe all spoken dialogue accurately in the original spoken language. Output only the spoken dialogue."
+                },
+                liveUserPrompt = generalPrompt,
+                liveResponseModality = "TEXT",
+                liveTemperature = 0.15
+            )
+            onKeyStatusChanged(apiKeyEntry.id, KeyHealthStatus.ACTIVE, null)
+            val rawText = when (outcome) {
+                is TransportOutcome.Rest -> extractTextFromResponse(outcome.json)
+                is TransportOutcome.LiveWs -> outcome.ws.text
+            }
+            val rawCues = parseTimedCues(rawText, chunkStartMs, chunkDurationMs, "ai_tr")
+            Result.success(
+                TranscribeChunkResult(
+                    cues = rawCues,
+                    meta = AiExecutionMeta(
+                        modelUsed = cleanModel,
+                        keyLabelUsed = apiKeyEntry.label
+                    )
+                )
+            )
+        } catch (ex: ApiCallException) {
+            val newStatus = when (ex.httpCode) {
+                429 -> KeyHealthStatus.RATE_LIMITED
+                401, 403 -> KeyHealthStatus.INVALID
+                else -> apiKeyEntry.lastStatus
+            }
+            onKeyStatusChanged(apiKeyEntry.id, newStatus, ex.message)
+            Result.failure(IllegalStateException("[$cleanModel | ${apiKeyEntry.label}]: ${ex.message}"))
+        } catch (ex: GeminiLiveException) {
+            val newStatus = when (ex.httpCode) {
+                429 -> KeyHealthStatus.RATE_LIMITED
+                401, 403 -> KeyHealthStatus.INVALID
+                else -> apiKeyEntry.lastStatus
+            }
+            onKeyStatusChanged(apiKeyEntry.id, newStatus, ex.message)
+            Result.failure(IllegalStateException("[$cleanModel | ${apiKeyEntry.label}]: ${ex.message}"))
+        } catch (ex: Exception) {
+            Result.failure(IllegalStateException("[$cleanModel | ${apiKeyEntry.label}]: ${ex.localizedMessage ?: "Network error"}"))
+        }
+    }
+
+    suspend fun translateBatchOnEngine(
+        cues: List<SubtitleCue>,
+        targetLanguage: String,
+        apiKeyEntry: ApiKeyEntry,
+        model: String
+    ): Result<TranslateSubtitlesResult> = withContext(Dispatchers.IO) {
+        if (cues.isEmpty()) {
+            return@withContext Result.success(
+                TranslateSubtitlesResult(
+                    cues = emptyList(),
+                    meta = AiExecutionMeta(modelUsed = model, keyLabelUsed = apiKeyEntry.label)
+                )
+            )
+        }
+        val cleanModel = model.trim()
+        val apiKey = apiKeyEntry.key.trim()
+        val working = mutableListOf<SubtitleCue>()
+
+        for (chunk in cues.chunked(80)) {
+            val inputJson = JSONArray().apply {
+                chunk.forEachIndexed { idx, cue ->
+                    put(JSONObject().apply {
+                        put("index", idx)
+                        put("text", cue.text)
+                    })
+                }
+            }
+            val prompt = """
+                Translate these subtitles into natural, idiomatic, colloquial $targetLanguage (everyday spoken Iranian Persian if Persian, preserving tone and brevity).
+                Return ONLY valid JSON array: [{"index": 0, "text": "..."}]
+
+                $inputJson
+            """.trimIndent()
+
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", prompt))
+                        })
+                    })
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.35)
+                    put("responseMimeType", "application/json")
+                })
+            }
+
+            try {
+                val jsonResponse = executeRestRequestSmart(apiKey, cleanModel, payload)
+                val text = extractTextFromResponse(jsonResponse)
+                val map = parseTranslatedBatch(text, chunk.size)
+                if (map.isEmpty()) {
+                    throw IllegalStateException("مدل ترجمه ($cleanModel) خروجی معتبری برنگرداند.")
+                }
+                val translated = chunk.mapIndexed { idx, original ->
+                    original.copy(
+                        id = "tr_${original.id}",
+                        text = map[idx]?.takeIf { it.isNotBlank() } ?: original.text
+                    )
+                }
+                working.addAll(translated)
+                onKeyStatusChanged(apiKeyEntry.id, KeyHealthStatus.ACTIVE, null)
+            } catch (ex: ApiCallException) {
+                val newStatus = when (ex.httpCode) {
+                    429 -> KeyHealthStatus.RATE_LIMITED
+                    401, 403 -> KeyHealthStatus.INVALID
+                    else -> apiKeyEntry.lastStatus
+                }
+                onKeyStatusChanged(apiKeyEntry.id, newStatus, ex.message)
+                return@withContext Result.failure(
+                    IllegalStateException("[$cleanModel | ${apiKeyEntry.label}]: ${ex.message}")
+                )
+            } catch (ex: Exception) {
+                return@withContext Result.failure(
+                    IllegalStateException("[$cleanModel | ${apiKeyEntry.label}]: ${ex.localizedMessage ?: "Network error"}")
+                )
+            }
+        }
+
+        Result.success(
+            TranslateSubtitlesResult(
+                cues = working,
+                meta = AiExecutionMeta(modelUsed = cleanModel, keyLabelUsed = apiKeyEntry.label)
+            )
+        )
+    }
+
+    private fun buildAudioRestPayload(
+        model: String,
+        restAudio: AudioPayload,
+        generalPrompt: String,
+        temperature: Double
+    ): JSONObject {
+        val base64Rest = Base64.encodeToString(restAudio.bytes, Base64.NO_WRAP)
+        return if (isDedicatedTranscribeModel(model)) {
+            JSONObject().apply {
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("inlineData", JSONObject().apply {
+                                    put("mimeType", restAudio.mimeType)
+                                    put("data", base64Rest)
+                                })
+                            })
+                        })
+                    })
+                })
+                if (model !in noAudioTranscribeConfigModels) {
+                    put("generationConfig", JSONObject().apply {
+                        put("audioTranscriptionConfig", JSONObject())
+                    })
+                }
+            }
+        } else {
+            JSONObject().apply {
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", generalPrompt))
+                            put(JSONObject().apply {
+                                put("inlineData", JSONObject().apply {
+                                    put("mimeType", restAudio.mimeType)
+                                    put("data", base64Rest)
+                                })
+                            })
+                        })
+                    })
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", temperature)
+                    put("responseMimeType", "application/json")
+                })
+            }
         }
     }
 
@@ -586,7 +794,7 @@ class GeminiFailoverClient(
             .filter { it.isNotEmpty() }
             .filterNot { isDedicatedTranscribeModel(it) || "live" in it.lowercase() || "native-audio" in it.lowercase() }
         val models = configuredModels.ifEmpty {
-            listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash")
+            listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         }
 
         val errors = mutableListOf<String>()

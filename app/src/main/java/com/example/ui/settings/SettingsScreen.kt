@@ -34,6 +34,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
@@ -58,7 +59,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -127,6 +127,8 @@ fun SettingsScreen(
 
     var addModelTask by remember { mutableStateOf<AiTaskType?>(null) }
     var newModelName by remember { mutableStateOf("") }
+    var editModelTarget by remember { mutableStateOf<Pair<AiTaskType, Int>?>(null) }
+    var editModelNameDraft by remember { mutableStateOf("") }
 
     Scaffold(
         topBar = {
@@ -507,6 +509,15 @@ fun SettingsScreen(
                                             )
                                             Row {
                                                 IconButton(
+                                                    onClick = {
+                                                        editModelTarget = task to idx
+                                                        editModelNameDraft = modelId
+                                                    },
+                                                    modifier = Modifier.testTag("edit_model_${task.name}_$idx")
+                                                ) {
+                                                    Icon(Icons.Rounded.Edit, contentDescription = strings.editModel, modifier = Modifier.size(18.dp))
+                                                }
+                                                IconButton(
                                                     onClick = { viewModel.moveModelPriority(task, idx, -1) },
                                                     enabled = idx > 0
                                                 ) {
@@ -532,7 +543,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // 5. Default Target Language & Chunk Duration
+                // 5. Default Target Language
                 item {
                     LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -555,16 +566,6 @@ fun SettingsScreen(
                                 },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
-                            )
-
-                            Text(
-                                text = strings.chunkSizeLabel(settings.aiChunkDurationSec),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            Slider(
-                                value = settings.aiChunkDurationSec.toFloat(),
-                                onValueChange = { viewModel.setChunkDurationSec(it.toInt()) },
-                                valueRange = 6f..45f
                             )
                         }
                     }
@@ -701,6 +702,42 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { addModelTask = null }) {
+                    Text(strings.cancel, maxLines = 1, softWrap = false)
+                }
+            }
+        )
+    }
+
+    if (editModelTarget != null) {
+        AlertDialog(
+            onDismissRequest = { editModelTarget = null },
+            title = { Text(strings.editModel) },
+            text = {
+                OutlinedTextField(
+                    value = editModelNameDraft,
+                    onValueChange = { editModelNameDraft = it },
+                    label = { Text(strings.modelIdHint) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_model_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        editModelTarget?.let { (task, index) ->
+                            viewModel.renameModelInTask(task, index, editModelNameDraft)
+                        }
+                        editModelTarget = null
+                    },
+                    modifier = Modifier.testTag("confirm_edit_model_button")
+                ) {
+                    Text(strings.save, maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editModelTarget = null }) {
                     Text(strings.cancel, maxLines = 1, softWrap = false)
                 }
             }

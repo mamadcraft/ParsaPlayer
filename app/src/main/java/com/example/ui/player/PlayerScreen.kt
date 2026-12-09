@@ -224,7 +224,9 @@ fun PlayerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (!isEnteringPip) {
+            if (!isEnteringPip && activity?.isChangingConfigurations != true) {
+                viewModel.exitVideoSession()
+            } else if (!isEnteringPip) {
                 viewModel.pauseAndPersistPlayback()
             }
         }
@@ -292,7 +294,7 @@ fun PlayerScreen(
         if (uiState.isLocked) {
             viewModel.toggleLock()
         } else {
-            viewModel.pauseAndPersistPlayback()
+            viewModel.exitVideoSession()
             onBack()
         }
     }
@@ -444,8 +446,8 @@ fun PlayerScreen(
                             }
                         )
                 ) {
-                    StyledSubtitleOverlay(
-                        text = uiState.activeSubtitleText,
+                    MultiLayerSubtitleOverlay(
+                        layers = uiState.renderedSubtitleLayers,
                         style = settings.subtitleStyle
                     )
                 }
@@ -613,7 +615,7 @@ fun PlayerScreen(
                                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = strings.back,
                                 onClick = {
-                                    viewModel.pauseAndPersistPlayback()
+                                    viewModel.exitVideoSession()
                                     onBack()
                                 },
                                 size = 38.dp,
@@ -935,10 +937,13 @@ fun PlayerScreen(
             uiState = uiState,
             subtitleStyle = settings.subtitleStyle,
             onDismiss = { showSubtitleSheet = false },
-            onSelectSource = viewModel::setSubtitleSource,
+            onToggleLayer = viewModel::toggleSubtitleLayer,
+            onMoveLayer = viewModel::moveSubtitleLayer,
+            onClearLayers = viewModel::clearSubtitleLayers,
             onSelectEmbeddedTrack = viewModel::selectEmbeddedSubtitleTrack,
             onPickExternalSubtitle = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
             onClearAiCache = { viewModel.clearAiSubtitleCache(restartTranscribe = true) },
+            onDownloadSrt = viewModel::downloadSessionSubtitles,
             onUpdateStyle = onUpdateSubtitleStyle,
             onNudgeOffsetMs = viewModel::nudgeSubtitleOffset,
             onResetOffset = viewModel::resetSubtitleOffset,
@@ -964,6 +969,7 @@ fun PlayerScreen(
             onToggleTranscribe = viewModel::toggleAiTranscribe,
             onToggleDirectTranslate = viewModel::toggleDirectTranslateTranscribe,
             onTranslateColloquial = { lang -> viewModel.translateTranscriptColloquial(lang) },
+            onDownloadSrt = viewModel::downloadSessionSubtitles,
             onOpenSettings = onOpenSettings
         )
 
@@ -1034,8 +1040,9 @@ fun PlayerScreen(
             }
         }
 
-        val activeError = uiState.aiErrorMessage ?: uiState.playerError
+        val activeError = uiState.aiErrorMessage ?: uiState.playerError ?: uiState.downloadFeedbackMessage
         if (activeError != null) {
+            val isErrorNotice = uiState.aiErrorMessage != null || uiState.playerError != null
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1057,7 +1064,7 @@ fun PlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.WarningAmber,
+                                if (isErrorNotice) Icons.Rounded.WarningAmber else Icons.Rounded.Subtitles,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -1095,7 +1102,10 @@ fun PlayerScreen(
                             }
                             LiquidGlassPill(
                                 text = strings.ok,
-                                onClick = { viewModel.clearAiError() },
+                                onClick = {
+                                    viewModel.clearAiError()
+                                    viewModel.clearDownloadFeedback()
+                                },
                                 isActive = true,
                                 darkOverlay = true
                             )

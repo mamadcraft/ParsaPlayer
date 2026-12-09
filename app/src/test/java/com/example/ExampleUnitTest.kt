@@ -70,26 +70,105 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun aiTaskAndModelConfig_includesFlashLiteAndTranscribeModels() {
+    fun aiTaskAndModelConfig_usesRequestedV2DefaultsOnly() {
         val tasks = com.example.data.model.AiTaskType.entries
         assertEquals(2, tasks.size)
+        val expected = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         val defaults = com.example.data.model.ModelPriorityConfig()
-        assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe"))
-        assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-transcribe-live"))
-        assertEquals(true, defaults.transcribeModels.contains("gemini-3.5-flash-lite"))
-        assertEquals("gemini-3.5-flash-lite", defaults.subtitleTranslateModels.first())
+        assertEquals(expected, defaults.transcribeModels)
+        assertEquals(expected, defaults.subtitleTranslateModels)
     }
 
     @Test
-    fun directTranslateWindow_splitsStartup15sAndBatch60sCleanly() {
-        val startupSlices = com.example.ui.player.PlayerViewModel.buildWindowSubChunks(0L, 15_000L)
-        assertEquals(listOf(0L..15_000L), startupSlices)
-
-        val minuteSlices = com.example.ui.player.PlayerViewModel.buildWindowSubChunks(15_000L, 60_000L)
-        assertEquals(
-            listOf(15_000L..35_000L, 35_000L..55_000L, 55_000L..75_000L),
-            minuteSlices
+    fun lookaheadWindowPlanner_uses15sInitialAnd60sSubsequentChunks() {
+        val initialPlan = com.example.ui.player.PlayerViewModel.planLookaheadWindows(
+            currentPosMs = 0L,
+            durationMs = 400_000L,
+            knownRanges = emptyList(),
+            isStartupForCurrentPos = true
         )
+        assertEquals(
+            listOf(
+                0L..15_000L,
+                15_000L..75_000L,
+                75_000L..135_000L,
+                135_000L..195_000L,
+                195_000L..255_000L,
+                255_000L..300_000L
+            ),
+            initialPlan
+        )
+
+        val continuationPlan = com.example.ui.player.PlayerViewModel.planLookaheadWindows(
+            currentPosMs = 5_000L,
+            durationMs = 400_000L,
+            knownRanges = listOf(0L..15_000L, 15_000L..75_000L),
+            isStartupForCurrentPos = false
+        )
+        assertEquals(75_000L..135_000L, continuationPlan.first())
+    }
+
+    @Test
+    fun engineRateTracker_enforces3RpmAnd15sCooldownAcrossConcurrentPool() {
+        var fakeClock = 1_000_000L
+        val tracker = com.example.data.ai.EngineRateTracker(
+            maxStartsPerMinute = 3,
+            errorCooldownMs = 15_000L,
+            timeProvider = { fakeClock }
+        )
+        val slotA = com.example.data.ai.EngineSlot(
+            apiKeyEntry = com.example.data.model.ApiKeyEntry(id = "k1", label = "Key 1", key = "a"),
+            model = "gemini-3.5-flash-lite"
+        )
+        val slotB = com.example.data.ai.EngineSlot(
+            apiKeyEntry = com.example.data.model.ApiKeyEntry(id = "k2", label = "Key 2", key = "b"),
+            model = "gemini-3.1-flash-lite"
+        )
+
+        // Max 3 starts within 60s for a single slot
+        repeat(3) {
+            val acq = tracker.tryAcquire(listOf(slotA)) as com.example.data.ai.SlotAcquireResult.Acquired
+            assertEquals(slotA.slotId, acq.slot.slotId)
+            tracker.releaseSuccess(acq.slot)
+        }
+        val fourth = tracker.tryAcquire(listOf(slotA))
+        assertEquals(true, fourth is com.example.data.ai.SlotAcquireResult.Wait)
+
+        // Advance past 60s window -> slotA becomes available again
+        fakeClock += 60_001L
+        val afterWindow = tracker.tryAcquire(listOf(slotA)) as com.example.data.ai.SlotAcquireResult.Acquired
+        tracker.releaseError(afterWindow.slot)
+
+        // After slotA errors (15s cooldown), pool immediately routes to healthy slotB
+        val fallback = tracker.tryAcquire(listOf(slotA, slotB)) as com.example.data.ai.SlotAcquireResult.Acquired
+        assertEquals(slotB.slotId, fallback.slot.slotId)
+        tracker.releaseSuccess(fallback.slot)
+
+        // Advance past 15s cooldown -> slotA can be acquired again
+        fakeClock += 15_001L
+        val recovered = tracker.tryAcquire(listOf(slotA))
+        assertEquals(true, recovered is com.example.data.ai.SlotAcquireResult.Acquired)
+    }
+
+    @Test
+    fun subtitleExporter_formatsSrtTimestampsAndBlocksCleanly() {
+        val cues = listOf(
+            com.example.data.model.SubtitleCue(id = "2", startMs = 5_000L, endMs = 8_250L, text = "دوم"),
+            com.example.data.model.SubtitleCue(id = "1", startMs = 1_500L, endMs = 4_000L, text = "اول")
+        )
+        val srt = com.example.data.subtitle.SubtitleExporter.formatAsSrt(cues)
+        val expected = """
+            1
+            00:00:01,500 --> 00:00:04,000
+            اول
+
+            2
+            00:00:05,000 --> 00:00:08,250
+            دوم
+
+
+        """.trimIndent()
+        assertEquals(expected, srt)
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -41,11 +42,12 @@ class SettingsRepository(private val context: Context) {
         val TRANSCRIBE_MODELS_JSON = stringPreferencesKey("transcribe_models_json")
         val SUBTITLE_TRANSLATE_MODELS_JSON = stringPreferencesKey("subtitle_translate_models_json")
         val DEFAULT_TARGET_LANG = stringPreferencesKey("default_target_lang")
-        val CHUNK_DURATION_SEC = intPreferencesKey("chunk_duration_sec")
+        val USER_CUSTOMIZED_MODELS_V2 = booleanPreferencesKey("user_customized_models_v2")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
-        val defaultModels = ModelPriorityConfig()
+        val defaultModels = ModelPriorityConfig.DEFAULT_MODELS
+        val customizedV2 = prefs[Keys.USER_CUSTOMIZED_MODELS_V2] ?: false
         AppSettings(
             uiLanguage = AppLanguage.fromId(prefs[Keys.UI_LANGUAGE] ?: AppLanguage.SYSTEM.id),
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.id),
@@ -61,11 +63,18 @@ class SettingsRepository(private val context: Context) {
             ),
             apiKeys = decodeApiKeys(prefs[Keys.API_KEYS_JSON]),
             modelPriorities = ModelPriorityConfig(
-                transcribeModels = decodeStringList(prefs[Keys.TRANSCRIBE_MODELS_JSON], defaultModels.transcribeModels),
-                subtitleTranslateModels = decodeStringList(prefs[Keys.SUBTITLE_TRANSLATE_MODELS_JSON], defaultModels.subtitleTranslateModels)
+                transcribeModels = decodeModelList(
+                    json = prefs[Keys.TRANSCRIBE_MODELS_JSON],
+                    fallback = defaultModels,
+                    userCustomizedV2 = customizedV2
+                ),
+                subtitleTranslateModels = decodeModelList(
+                    json = prefs[Keys.SUBTITLE_TRANSLATE_MODELS_JSON],
+                    fallback = defaultModels,
+                    userCustomizedV2 = customizedV2
+                )
             ),
-            defaultTargetLanguage = prefs[Keys.DEFAULT_TARGET_LANG] ?: "فارسی (عامیانه و روان ایرانی)",
-            aiChunkDurationSec = prefs[Keys.CHUNK_DURATION_SEC] ?: 12
+            defaultTargetLanguage = prefs[Keys.DEFAULT_TARGET_LANG] ?: "فارسی (عامیانه و روان ایرانی)"
         )
     }
 
@@ -101,15 +110,12 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.TRANSCRIBE_MODELS_JSON] = encodeStringList(config.transcribeModels)
             it[Keys.SUBTITLE_TRANSLATE_MODELS_JSON] = encodeStringList(config.subtitleTranslateModels)
+            it[Keys.USER_CUSTOMIZED_MODELS_V2] = true
         }
     }
 
     suspend fun setDefaultTargetLanguage(language: String) {
         context.dataStore.edit { it[Keys.DEFAULT_TARGET_LANG] = language }
-    }
-
-    suspend fun setChunkDurationSec(seconds: Int) {
-        context.dataStore.edit { it[Keys.CHUNK_DURATION_SEC] = seconds.coerceIn(6, 45) }
     }
 
     private fun encodeApiKeys(keys: List<ApiKeyEntry>): String {
@@ -159,7 +165,11 @@ class SettingsRepository(private val context: Context) {
         return arr.toString()
     }
 
-    private fun decodeStringList(json: String?, fallback: List<String>): List<String> {
+    private fun decodeModelList(
+        json: String?,
+        fallback: List<String>,
+        userCustomizedV2: Boolean
+    ): List<String> {
         if (json.isNullOrBlank()) return fallback
         return runCatching {
             val arr = JSONArray(json)
@@ -169,7 +179,25 @@ class SettingsRepository(private val context: Context) {
                     if (value.isNotEmpty()) add(value)
                 }
             }
-            list.ifEmpty { fallback }
+            if (list.isEmpty()) return fallback
+            if (!userCustomizedV2 && LEGACY_FACTORY_MODELS.containsAll(list)) {
+                return fallback
+            }
+            list
         }.getOrDefault(fallback)
+    }
+
+    companion object {
+        private val LEGACY_FACTORY_MODELS = setOf(
+            "gemini-3.5-transcribe",
+            "gemini-3.5-transcribe-live",
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.5-pro",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.0-flash"
+        )
     }
 }

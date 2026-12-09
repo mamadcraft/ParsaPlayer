@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.RenderedSubtitleLayer
 import com.example.data.model.SubtitleFontOption
 import com.example.data.model.SubtitleStyleConfig
 import com.example.ui.components.LiquidGlassPill
@@ -61,6 +62,27 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PlayfairDisplayFontFamily
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.VazirmatnFontFamily
+
+@Composable
+fun MultiLayerSubtitleOverlay(
+    layers: List<RenderedSubtitleLayer>,
+    style: SubtitleStyleConfig,
+    modifier: Modifier = Modifier
+) {
+    if (layers.isEmpty()) return
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        layers.forEach { layer ->
+            StyledSubtitleOverlay(
+                text = layer.text,
+                style = style
+            )
+        }
+    }
+}
 
 @Composable
 fun StyledSubtitleOverlay(

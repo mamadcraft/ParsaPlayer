@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "recent_videos")
@@ -22,6 +24,26 @@ data class RecentVideoEntity(
     val lastPlayedAt: Long = System.currentTimeMillis(),
     val aiTranscriptJson: String? = null,
     val aiTranslatedJson: String? = null
+)
+
+@Entity(tableName = "studio_jobs")
+data class StudioJobEntity(
+    @PrimaryKey val id: String,
+    val videoUri: String,
+    val videoTitle: String,
+    val durationMs: Long,
+    val translateEnabled: Boolean,
+    val targetLanguage: String,
+    val status: String,
+    val totalChunks: Int,
+    val completedTranscribeChunksJson: String = "[]",
+    val completedTranslateChunksJson: String = "[]",
+    val transcribedCuesJson: String = "[]",
+    val translatedCuesJson: String = "[]",
+    val lastError: String? = null,
+    val lastMetaText: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -54,13 +76,64 @@ interface RecentVideoDao {
     suspend fun deleteByUri(uriString: String)
 }
 
-@Database(entities = [RecentVideoEntity::class], version = 1, exportSchema = false)
+@Dao
+interface StudioJobDao {
+    @Query("SELECT * FROM studio_jobs ORDER BY createdAt DESC")
+    fun getAllJobs(): Flow<List<StudioJobEntity>>
+
+    @Query("SELECT * FROM studio_jobs WHERE id = :id LIMIT 1")
+    suspend fun getJobById(id: String): StudioJobEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertJob(job: StudioJobEntity)
+
+    @Query("DELETE FROM studio_jobs WHERE id = :id")
+    suspend fun deleteJobById(id: String)
+
+    @Query("UPDATE studio_jobs SET status = :newStatus WHERE status = :fromStatus")
+    suspend fun transitionStatuses(fromStatus: String, newStatus: String)
+}
+
+@Database(
+    entities = [RecentVideoEntity::class, StudioJobEntity::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class ParsaDatabase : RoomDatabase() {
     abstract fun recentVideoDao(): RecentVideoDao
+    abstract fun studioJobDao(): StudioJobDao
 
     companion object {
         @Volatile
         private var INSTANCE: ParsaDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `studio_jobs` (
+                        `id` TEXT NOT NULL,
+                        `videoUri` TEXT NOT NULL,
+                        `videoTitle` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `translateEnabled` INTEGER NOT NULL,
+                        `targetLanguage` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `totalChunks` INTEGER NOT NULL,
+                        `completedTranscribeChunksJson` TEXT NOT NULL DEFAULT '[]',
+                        `completedTranslateChunksJson` TEXT NOT NULL DEFAULT '[]',
+                        `transcribedCuesJson` TEXT NOT NULL DEFAULT '[]',
+                        `translatedCuesJson` TEXT NOT NULL DEFAULT '[]',
+                        `lastError` TEXT,
+                        `lastMetaText` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): ParsaDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -68,7 +141,10 @@ abstract class ParsaDatabase : RoomDatabase() {
                     context.applicationContext,
                     ParsaDatabase::class.java,
                     "parsa_player.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

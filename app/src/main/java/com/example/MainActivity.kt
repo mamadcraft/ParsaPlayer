@@ -29,11 +29,14 @@ import com.example.ui.player.PlayerScreen
 import com.example.ui.player.PlayerViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
+import com.example.ui.studio.StudioScreen
+import com.example.ui.studio.StudioViewModel
 import com.example.ui.theme.ParsaPlayerTheme
 
 class MainActivity : ComponentActivity() {
 
     private var externalOpenedUri by mutableStateOf<String?>(null)
+    private var openStudioRequested by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,6 +47,7 @@ class MainActivity : ComponentActivity() {
             val settingsViewModel: SettingsViewModel = viewModel()
             val homeViewModel: HomeViewModel = viewModel()
             val playerViewModel: PlayerViewModel = viewModel()
+            val studioViewModel: StudioViewModel = viewModel()
             val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
             val appStrings = stringsFor(settings.uiLanguage)
 
@@ -68,6 +72,17 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    LaunchedEffect(openStudioRequested) {
+                        if (openStudioRequested) {
+                            openStudioRequested = false
+                            navController.navigate("studio") {
+                                popUpTo("home") { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    }
+
                     NavHost(
                         navController = navController,
                         startDestination = "home",
@@ -83,6 +98,28 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenSettings = {
                                     navController.navigate("settings")
+                                },
+                                onOpenStudio = {
+                                    navController.navigate("studio") {
+                                        popUpTo("home") { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            )
+                        }
+
+                        composable("studio") {
+                            StudioScreen(
+                                viewModel = studioViewModel,
+                                onOpenSettings = {
+                                    navController.navigate("settings")
+                                },
+                                onNavigateHome = {
+                                    navController.navigate("home") {
+                                        popUpTo("home") { inclusive = false }
+                                        launchSingleTop = true
+                                    }
                                 }
                             )
                         }
@@ -126,9 +163,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_STUDIO, false) == true) {
+            openStudioRequested = true
+        }
         if (intent?.action == Intent.ACTION_VIEW) {
             val uri = intent.data ?: return
             externalOpenedUri = uri.toString()
         }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_STUDIO = "extra_open_studio"
     }
 }

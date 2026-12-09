@@ -60,23 +60,19 @@ enum class AiTaskType(val titleFa: String) {
 }
 
 data class ModelPriorityConfig(
-    val transcribeModels: List<String> = listOf(
-        "gemini-3.5-transcribe",
-        "gemini-3.5-transcribe-live",
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-2.5-flash"
-    ),
-    val subtitleTranslateModels: List<String> = listOf(
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-3.5-pro",
-        "gemini-2.5-flash"
-    )
+    val transcribeModels: List<String> = DEFAULT_MODELS,
+    val subtitleTranslateModels: List<String> = DEFAULT_MODELS
 ) {
     fun modelsFor(task: AiTaskType): List<String> = when (task) {
         AiTaskType.TRANSCRIBE -> transcribeModels
         AiTaskType.SUBTITLE_TRANSLATE -> subtitleTranslateModels
+    }
+
+    companion object {
+        val DEFAULT_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite"
+        )
     }
 }
 
@@ -87,8 +83,7 @@ data class AppSettings(
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
     val apiKeys: List<ApiKeyEntry> = emptyList(),
     val modelPriorities: ModelPriorityConfig = ModelPriorityConfig(),
-    val defaultTargetLanguage: String = "فارسی (عامیانه و روان ایرانی)",
-    val aiChunkDurationSec: Int = 12
+    val defaultTargetLanguage: String = "فارسی (عامیانه و روان ایرانی)"
 )
 
 data class SubtitleCue(
@@ -104,6 +99,39 @@ enum class SubtitleSourceType(val labelFa: String) {
     EXTERNAL("فایل زیرنویس خارجی"),
     AI_TRANSCRIBED("زیرنویس هوش مصنوعی (متن اصلی)"),
     AI_TRANSLATED("زیرنویس ترجمه‌شده با هوش مصنوعی")
+}
+
+enum class SubtitleLayerType {
+    EMBEDDED,
+    EXTERNAL,
+    AI_TRANSCRIBED,
+    AI_TRANSLATED;
+
+    fun toLegacySource(): SubtitleSourceType = when (this) {
+        EMBEDDED -> SubtitleSourceType.EMBEDDED
+        EXTERNAL -> SubtitleSourceType.EXTERNAL
+        AI_TRANSCRIBED -> SubtitleSourceType.AI_TRANSCRIBED
+        AI_TRANSLATED -> SubtitleSourceType.AI_TRANSLATED
+    }
+}
+
+data class RenderedSubtitleLayer(
+    val type: SubtitleLayerType,
+    val text: String
+)
+
+enum class StudioJobStatus {
+    QUEUED,
+    RUNNING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELLED;
+
+    companion object {
+        fun fromName(name: String): StudioJobStatus =
+            entries.firstOrNull { it.name == name } ?: PAUSED
+    }
 }
 
 data class EmbeddedTrackOption(

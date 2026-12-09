@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
@@ -52,6 +53,7 @@ fun AiControlsSheet(
     onToggleTranscribe: () -> Unit,
     onToggleDirectTranslate: () -> Unit,
     onTranslateColloquial: (String) -> Unit,
+    onDownloadSrt: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -104,7 +106,7 @@ fun AiControlsSheet(
             }
         }
 
-        // 1. Live Chunked Transcribe
+        // 1. Concurrent Lookahead Transcribe
         LiquidGlassCard(
             cornerRadius = 16.dp,
             elevation = 4.dp,
@@ -121,7 +123,7 @@ fun AiControlsSheet(
                         Text(strings.transcribeShort, style = MaterialTheme.typography.titleSmall.copy(color = Color.White))
                     }
                     Text(
-                        text = settings.modelPriorities.transcribeModels.firstOrNull().orEmpty(),
+                        text = settings.modelPriorities.transcribeModels.take(2).joinToString(" + "),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFCBD5E1),
                         maxLines = 1
@@ -140,6 +142,13 @@ fun AiControlsSheet(
                     Switch(
                         checked = uiState.isDirectTranslateTranscribe,
                         onCheckedChange = { onToggleDirectTranslate() }
+                    )
+                }
+                if (uiState.isAiTranscribeActive && uiState.aiSessionPoolTelemetry.totalSlots > 0) {
+                    val tel = uiState.aiSessionPoolTelemetry
+                    Text(
+                        text = strings.playerEnginePoolStatus(tel.activeSlots, tel.totalSlots),
+                        style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.primary)
                     )
                 }
                 Button(
@@ -246,6 +255,20 @@ fun AiControlsSheet(
                     }
                 }
             }
+        }
+
+        val hasSessionCues = uiState.aiTranscribedCues.isNotEmpty() ||
+            uiState.aiTranslatedCues.isNotEmpty() ||
+            uiState.externalCues.isNotEmpty()
+        if (hasSessionCues) {
+            LiquidGlassPill(
+                text = strings.downloadSrtLabel,
+                icon = Icons.Rounded.Download,
+                onClick = onDownloadSrt,
+                isActive = true,
+                darkOverlay = true,
+                modifier = Modifier.testTag("ai_sheet_download_srt_button")
+            )
         }
 
         if (uiState.aiLastMeta != null) {
